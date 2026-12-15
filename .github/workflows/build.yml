@@ -1,0 +1,58 @@
+name: Build unsigned IPA
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build Release for iPhone
+        run: |
+          xcodebuild \
+            -project DailyReminder.xcodeproj \
+            -scheme DailyReminder \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p artifacts/Payload
+          cp -R build/Build/Products/Release-iphoneos/DailyReminder.app artifacts/Payload/
+          cd artifacts
+          /usr/bin/zip -qry DailyReminder-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: DailyReminder-unsigned-ipa
+          path: artifacts/DailyReminder-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" \
+            artifacts/DailyReminder-unsigned.ipa \
+            --title "DailyReminder IPA build ${{ github.run_number }}" \
+            --notes "Unsigned IPA. Sign before installing."

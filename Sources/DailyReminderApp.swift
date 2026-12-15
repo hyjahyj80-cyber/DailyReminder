@@ -1,0 +1,216 @@
+import SwiftUI
+import UserNotifications
+
+@main
+struct DailyReminderApp: App {
+    private let notificationDelegate = NotificationDelegate()
+
+    init() {
+        UNUserNotificationCenter.current().delegate = notificationDelegate
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .preferredColorScheme(.dark)
+                .environment(\.locale, Locale(identifier: "zh_CN"))
+                .environment(\.calendar, WeatherDates.calendar)
+                .environment(\.timeZone, WeatherDates.timeZone)
+        }
+    }
+}
+
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
+
+@MainActor
+final class ReminderModel: ObservableObject {
+    @Published private(set) var weather: WeatherSnapshot? = nil
+    @Published private(set) var isLoading = false
+    @Published private(set) var errorMessage: String? = nil
+    @Published private(set) var notificationMessage = "正在准备提醒…"
+    @Published private(set) var notificationsDenied = false
+    @Published private(set) var hour: Int
+    @Published private(set) var minute: Int
+    @Published var reminderEnabled: Bool {
+        didSet {
+            guard oldValue != reminderEnabled else { return }
+            defaults.set(reminderEnabled, forKey: "reminder.enabled")
+            requestSchedule()
+        }
+    }
+
+    private let defaults: UserDefaults
+    private let center = UNUserNotificationCenter.current()
+    private var scheduleRevision = 0
+    private var schedulingTask: Task<Void, Never>?
+    private let identifiers = (0..<7).map { "daily-reminder.\($0)" }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        defaults.register(defaults: [
+            "reminder.enabled": true,
+            "reminder.hour": 8,
+            "reminder.minute": 0
+        ])
+        reminderEnabled = defaults.bool(forKey: "reminder.enabled")
+        hour = min(23, max(0, defaults.integer(forKey: "reminder.hour")))
+        minute = min(59, max(0, defaults.integer(forKey: "reminder.minute")))
+        if let data = defaults.data(forKey: "weather.cache") {
+            weather = try? JSONDecoder().decode(WeatherSnapshot.self, from: data)
+        }
+    }
+
+    var reminderTime: Date {
+        WeatherDates.calendar.date(
+            bySettingHour: hour, minute: minute, second: 0, of: Date()
+        ) ?? Date()
+    }
+
+    func setReminderTime(_ date: Date) {
+        let components = WeatherDates.calendar.dateComponents([.hour, .minute], from: date)
+        let newHour = components.hour ?? 8
+        let newMinute = components.minute ?? 0
+        guard hour != newHour || minute != newMinute else { return }
+        hour = newHour
+        minute = newMinute
+        defaults.set(hour, forKey: "reminder.hour")
+        defaults.set(minute, forKey: "reminder.minute")
+        requestSchedule()
+    }
+
+    func activate() async {
+        requestSchedule()
+        await refresh()
+    }
+
+    func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let snapshot = try await WeatherService.fetch()
+            weather = snapshot
+            if let data = try? JSONEncoder().encode(snapshot) {
+                defaults.set(data, forKey: "weather.cache")
+            }
+        } catch {
+            errorMessage = weather == nil
+                ? "天气获取失败，请检查网络后刷新。"
+                : "刷新失败，当前显示缓存天气。"
+        }
+        requestSchedule()
+    }
+
+    // 串行处理排期；等待权限或系统接口期间的设置变更会触发下一轮。
+    private func requestSchedule() {
+        scheduleRevision += 1
+        guard schedulingTask == nil else { return }
+        schedulingTask = Task { [weak self] in
+            guard let self = self else { return }
+            while true {
+                let revision = self.scheduleRevision
+                await self.rebuildNotifications(
+                    enabled: self.reminderEnabled,
+                    hour: self.hour,
+                    minute: self.minute,
+                    snapshot: self.weather
+                )
+                if revision == self.scheduleRevision { break }
+            }
+            self.schedulingTask = nil
+        }
+    }
+
+    private func rebuildNotifications(
+        enabled: Bool, hour: Int, minute: Int, snapshot: WeatherSnapshot?
+    ) async {
+        notificationsDenied = false
+        guard enabled else {
+            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+            notificationMessage = "提醒已关闭。"
+            return
+        }
+
+        var settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            do {
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+                settings = await center.notificationSettings()
+            } catch {
+                notificationMessage = "无法请求通知权限，请稍后重试。"
+                return
+            }
+        }
+
+        switch settings.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            break
+        default:
+            center.removePendingNotificationRequests(withIdentifiers: identifiers)
+            notificationsDenied = settings.authorizationStatus == .denied
+            notificationMessage = "通知权限未开启，请在系统设置中允许通知。"
+            return
+        }
+
+        guard let snapshot = snapshot else {
+            notificationMessage = "等待天气数据，已保留现有提醒。"
+            return
+        }
+
+        let now = Date()
+        let upcoming: [(ForecastDay, Date)] = snapshot.days.compactMap { day in
+            guard let date = WeatherDates.calendar.date(
+                bySettingHour: hour, minute: minute, second: 0, of: day.date
+            ), date > now else { return nil }
+            return (day, date)
+        }.sorted { $0.1 < $1.1 }
+        let planned = Array(upcoming.prefix(7))
+        guard !planned.isEmpty else {
+            notificationMessage = "预报已过期，请联网刷新；已保留现有提醒。"
+            return
+        }
+
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        var scheduledCount = 0
+        for (index, item) in planned.enumerated() {
+            let (day, date) = item
+            let content = UNMutableNotificationContent()
+            content.title = "\(WeatherDates.fullDate(day.date)) · 每日提醒"
+            content.body = "怀来：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。"
+            content.sound = .default
+            var components = WeatherDates.calendar.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second], from: date
+            )
+            components.calendar = WeatherDates.calendar
+            components.timeZone = WeatherDates.timeZone
+            let request = UNNotificationRequest(
+                identifier: identifiers[index],
+                content: content,
+                trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            )
+            do {
+                try await center.add(request)
+                scheduledCount += 1
+            } catch {
+                // 继续安排剩余日期，并在界面显示实际成功数量。
+            }
+        }
+        let time = String(format: "%02d:%02d", hour, minute)
+        if scheduledCount != planned.count {
+            notificationMessage = "已安排 \(scheduledCount) 天提醒，部分排期失败，请刷新重试。"
+        } else if scheduledCount < 7 {
+            notificationMessage = "北京时间 \(time) 提醒；当前预报可安排 \(scheduledCount) 天，请联网刷新补足 7 天。"
+        } else {
+            notificationMessage = "已安排未来 7 次提醒，每天北京时间 \(time)。"
+        }
+    }
+}
