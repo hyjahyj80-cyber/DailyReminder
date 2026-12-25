@@ -184,7 +184,7 @@ final class ReminderModel: ObservableObject {
         for (index, item) in planned.enumerated() {
             let (day, date) = item
             let content = UNMutableNotificationContent()
-            content.title = "\(WeatherDates.fullDate(day.date)) · 每日提醒"
+            content.title = "\(WeatherDates.fullDate(day.date)) · 黄黄每日天气提醒"
             content.body = "怀来：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。"
             content.sound = .default
             var components = WeatherDates.calendar.dateComponents(

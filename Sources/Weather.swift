@@ -131,6 +131,14 @@ enum WeatherDates {
         format(date, pattern: "M月d日 HH:mm")
     }
 
+    static func monthDay(_ date: Date) -> String {
+        format(date, pattern: "M月d日")
+    }
+
+    static func shortWeekday(_ date: Date) -> String {
+        format(date, pattern: "EEE")
+    }
+
     private static func format(_ date: Date, pattern: String) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -146,6 +154,15 @@ enum WeatherText {
         value.formatted(
             .number.locale(Locale(identifier: "zh_CN")).precision(.fractionLength(0))
         ) + "°C"
+    }
+
+    // 语音播报用：-15 读作「零下15度」
+    static func spokenTemperature(_ value: Double) -> String {
+        let rounded = Int(value.rounded())
+        if rounded < 0 {
+            return "零下\(-rounded)度"
+        }
+        return "\(rounded)度"
     }
 }
 

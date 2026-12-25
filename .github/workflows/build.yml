@@ -4,15 +4,20 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "*/30 * * * *"
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-26
+    # Try several runner pools at once: macOS arm64 capacity has been
+    # cancelling queued jobs after ~15 minutes (observed 2026-12-15 night).
+    # Whichever pool gets a machine first publishes the IPA.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -46,7 +51,7 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: DailyReminder-unsigned-ipa
+          name: DailyReminder-unsigned-ipa-${{ matrix.os }}
           path: artifacts/DailyReminder-unsigned.ipa
           if-no-files-found: error
 
@@ -54,7 +59,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" \
-            artifacts/DailyReminder-unsigned.ipa \
-            --title "DailyReminder IPA build ${{ github.run_number }}" \
-            --notes "Unsigned IPA. Sign before installing."
+          TAG="build-${{ github.run_number }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/DailyReminder-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" \
+              artifacts/DailyReminder-unsigned.ipa \
+              --title "DailyReminder IPA build ${{ github.run_number }}" \
+              --notes "Unsigned IPA. Sign before installing." \
+            || gh release upload "$TAG" artifacts/DailyReminder-unsigned.ipa --clobber
+          fi
