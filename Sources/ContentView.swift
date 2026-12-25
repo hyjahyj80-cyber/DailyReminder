@@ -45,7 +45,7 @@ struct ContentView: View {
                     reminderCard
                     forecastCard
                     settingsCard
-                    Text("天气由 Open-Meteo 提供 · 怀来固定位置\n日期和提醒均使用北京时间。提醒采用最近一次获取的预报，打开 App 可更新未来 7 天排期。")
+                    Text("天气由 Open-Meteo 提供 · 默认跟随实时位置，定位失败显示怀来\n日期和提醒均使用北京时间。提醒采用最近一次获取的预报，打开 App 可更新未来 7 天排期。")
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.5))
                         .lineSpacing(5)
@@ -124,7 +124,7 @@ struct ContentView: View {
         guard let weather = model.weather else { return }
         let now = Date()
         var text = "黄黄每日天气提醒。今天是\(WeatherDates.dateOnly(now))，\(WeatherDates.weekday(now))。"
-        text += "怀来现在\(WeatherCondition.description(weather.weatherCode))，气温\(WeatherText.spokenTemperature(weather.temperature))。"
+        text += "\(weather.placeName)现在\(WeatherCondition.description(weather.weatherCode))，气温\(WeatherText.spokenTemperature(weather.temperature))。"
         if let today = weather.days.first(where: {
             WeatherDates.calendar.isDate($0.date, inSameDayAs: now)
         }) {
@@ -166,9 +166,16 @@ struct ContentView: View {
 
     private func weatherCard(at date: Date) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Label("河北 · 怀来", systemImage: "mappin.and.ellipse")
+            Label(model.weather?.placeName ?? (model.useLiveLocation ? "正在定位…" : "怀来"),
+                  systemImage: model.useLiveLocation ? "location.fill" : "mappin.and.ellipse")
                 .font(.headline)
                 .foregroundStyle(.cyan)
+            if let locationMessage = model.locationMessage {
+                Text(locationMessage)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let weather = model.weather {
                 HStack(alignment: .center, spacing: 12) {
@@ -260,14 +267,14 @@ struct ContentView: View {
 
     private var forecastCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("未来七天天气预报", systemImage: "calendar")
+            Label("未来七天天气预报\(model.weather.map { " · \($0.placeName)" } ?? "")", systemImage: "calendar")
                 .font(.headline)
                 .foregroundStyle(.cyan)
 
             if let weather = model.weather {
                 ForEach(Array(weather.days.prefix(7).enumerated()), id: \.offset) { _, day in
                     NavigationLink {
-                        DayDetailView(day: day, hours: PrecipitationSummary.hours(in: weather, for: day))
+                        DayDetailView(day: day, placeName: weather.placeName, hours: PrecipitationSummary.hours(in: weather, for: day))
                     } label: {
                         forecastRow(day)
                     }
@@ -322,6 +329,16 @@ struct ContentView: View {
             Label("播报与背景", systemImage: "slider.horizontal.3")
                 .font(.headline)
                 .foregroundStyle(.cyan)
+
+            Toggle(isOn: $model.useLiveLocation) {
+                Label("使用实时位置天气", systemImage: "location.fill")
+                    .font(.subheadline)
+            }
+            .tint(.cyan)
+            Text("开着时显示你所在县/市的天气（如在涿鹿县就显示涿鹿县）；关掉或定位失败则显示怀来。")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
 
             Toggle(isOn: $autoSpeak) {
                 Label("打开 App 自动语音播报", systemImage: "speaker.wave.2")
@@ -412,7 +429,7 @@ struct ContentView: View {
                     .foregroundStyle(.white.opacity(0.6))
             }
             Button {
-                announcer.speak("你好，我是黄黄每日天气提醒，今天怀来天气不错。",
+                announcer.speak("你好，我是黄黄每日天气提醒，今天天气不错。",
                                 voiceIdentifier: voiceIdentifier, rate: Float(speechRate))
             } label: {
                 Label("试听声音", systemImage: "play.circle")
@@ -647,6 +664,7 @@ final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
 
 struct DayDetailView: View {
     let day: ForecastDay
+    var placeName: String = WeatherPlace.fallback.name
     let hours: [HourlyPoint]
 
     var body: some View {
@@ -661,7 +679,7 @@ struct DayDetailView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(WeatherDates.fullDate(day.date))
                             .font(.title3.weight(.bold))
-                        Text("怀来 · \(WeatherCondition.description(day.weatherCode)) · \(WeatherText.temperature(day.minimum)) ~ \(WeatherText.temperature(day.maximum))")
+                        Text("\(placeName) · \(WeatherCondition.description(day.weatherCode)) · \(WeatherText.temperature(day.minimum)) ~ \(WeatherText.temperature(day.maximum))")
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.75))
                         Label(PrecipitationSummary.text(for: hours),

@@ -37,6 +37,14 @@ final class ReminderModel: ObservableObject {
     @Published private(set) var errorMessage: String? = nil
     @Published private(set) var notificationMessage = "正在准备提醒…"
     @Published private(set) var notificationsDenied = false
+    @Published private(set) var locationMessage: String? = nil
+    @Published var useLiveLocation: Bool {
+        didSet {
+            guard oldValue != useLiveLocation else { return }
+            defaults.set(useLiveLocation, forKey: "location.useLive")
+            Task { await refresh() }
+        }
+    }
     @Published private(set) var hour: Int
     @Published private(set) var minute: Int
     @Published var reminderEnabled: Bool {
@@ -52,15 +60,19 @@ final class ReminderModel: ObservableObject {
     private var scheduleRevision = 0
     private var schedulingTask: Task<Void, Never>?
     private let identifiers = (0..<7).map { "daily-reminder.\($0)" }
+    private let locationProvider = LocationProvider()
+    private var hasRefreshedThisLaunch = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
             "reminder.enabled": true,
             "reminder.hour": 8,
-            "reminder.minute": 0
+            "reminder.minute": 0,
+            "location.useLive": true
         ])
         reminderEnabled = defaults.bool(forKey: "reminder.enabled")
+        useLiveLocation = defaults.bool(forKey: "location.useLive")
         hour = min(23, max(0, defaults.integer(forKey: "reminder.hour")))
         minute = min(59, max(0, defaults.integer(forKey: "reminder.minute")))
         if let data = defaults.data(forKey: "weather.cache") {
@@ -92,6 +104,9 @@ final class ReminderModel: ObservableObject {
 
     func activate() async {
         requestSchedule()
+        // 打开 App 只定位刷新一次；之后靠手动刷新按钮重新定位
+        guard !hasRefreshedThisLaunch else { return }
+        hasRefreshedThisLaunch = true
         await refresh()
     }
 
@@ -100,8 +115,19 @@ final class ReminderModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        var place = WeatherPlace.fallback
+        if useLiveLocation {
+            if let current = await locationProvider.currentPlace() {
+                place = current
+                locationMessage = nil
+            } else {
+                locationMessage = "定位失败或未授权，当前显示怀来天气。可在系统设置里允许定位后点刷新。"
+            }
+        } else {
+            locationMessage = nil
+        }
         do {
-            let snapshot = try await WeatherService.fetch()
+            let snapshot = try await WeatherService.fetch(place: place)
             weather = snapshot
             if let data = try? JSONEncoder().encode(snapshot) {
                 defaults.set(data, forKey: "weather.cache")
@@ -191,7 +217,7 @@ final class ReminderModel: ObservableObject {
             content.title = "\(WeatherDates.fullDate(day.date)) · 黄黄每日天气提醒"
             let precip = PrecipitationSummary.text(
                 for: PrecipitationSummary.hours(in: snapshot, for: day))
-            content.body = "怀来：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。\(precip)。穿衣提醒：\(ClothingAdvice.text(for: day))点开听语音播报。"
+            content.body = "\(snapshot.placeName)：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。\(precip)。穿衣提醒：\(ClothingAdvice.text(for: day))点开听语音播报。"
             if defaults.bool(forKey: "recording.useForNotification"),
                RecordingStore.exists {
                 content.sound = UNNotificationSound(

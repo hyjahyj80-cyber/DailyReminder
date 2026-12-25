@@ -1,7 +1,23 @@
 import Foundation
+import CoreLocation
+
+/// 天气地点：实时位置或回退的怀来
+struct WeatherPlace: Sendable {
+    let name: String
+    let latitude: Double
+    let longitude: Double
+    let isCurrentLocation: Bool
+
+    static let fallback = WeatherPlace(
+        name: "怀来", latitude: 40.404, longitude: 115.51,
+        isCurrentLocation: false)
+}
 
 struct WeatherSnapshot: Codable, Sendable {
     let fetchedAt: Date
+    var placeName: String = WeatherPlace.fallback.name
+    var latitude: Double = WeatherPlace.fallback.latitude
+    var longitude: Double = WeatherPlace.fallback.longitude
     let temperature: Double
     let weatherCode: Int
     let windSpeed: Double
@@ -9,12 +25,16 @@ struct WeatherSnapshot: Codable, Sendable {
     var hours: [HourlyPoint] = []
 
     enum CodingKeys: String, CodingKey {
-        case fetchedAt, temperature, weatherCode, windSpeed, days, hours
+        case fetchedAt, placeName, latitude, longitude, temperature, weatherCode, windSpeed, days, hours
     }
 
-    init(fetchedAt: Date, temperature: Double, weatherCode: Int,
+    init(fetchedAt: Date, place: WeatherPlace = .fallback,
+         temperature: Double, weatherCode: Int,
          windSpeed: Double, days: [ForecastDay], hours: [HourlyPoint] = []) {
         self.fetchedAt = fetchedAt
+        self.placeName = place.name
+        self.latitude = place.latitude
+        self.longitude = place.longitude
         self.temperature = temperature
         self.weatherCode = weatherCode
         self.windSpeed = windSpeed
@@ -25,6 +45,13 @@ struct WeatherSnapshot: Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         fetchedAt = try c.decode(Date.self, forKey: .fetchedAt)
+        // 旧缓存没有地点字段，默认怀来
+        placeName = try c.decodeIfPresent(String.self, forKey: .placeName)
+            ?? WeatherPlace.fallback.name
+        latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
+            ?? WeatherPlace.fallback.latitude
+        longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
+            ?? WeatherPlace.fallback.longitude
         temperature = try c.decode(Double.self, forKey: .temperature)
         weatherCode = try c.decode(Int.self, forKey: .weatherCode)
         windSpeed = try c.decode(Double.self, forKey: .windSpeed)
@@ -62,9 +89,18 @@ struct ForecastDay: Codable, Sendable {
 }
 
 enum WeatherService {
-    private static let endpoint = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=40.404&longitude=115.51&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,precipitation_probability_max&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,snowfall&timezone=Asia%2FShanghai&forecast_days=8")!
-
-    static func fetch() async throws -> WeatherSnapshot {
+    static func fetch(place: WeatherPlace = .fallback) async throws -> WeatherSnapshot {
+        var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
+        components.queryItems = [
+            URLQueryItem(name: "latitude", value: String(place.latitude)),
+            URLQueryItem(name: "longitude", value: String(place.longitude)),
+            URLQueryItem(name: "current", value: "temperature_2m,weather_code,wind_speed_10m"),
+            URLQueryItem(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,precipitation_probability_max"),
+            URLQueryItem(name: "hourly", value: "temperature_2m,weather_code,precipitation_probability,precipitation,snowfall"),
+            URLQueryItem(name: "timezone", value: "Asia/Shanghai"),
+            URLQueryItem(name: "forecast_days", value: "8")
+        ]
+        guard let endpoint = components.url else { throw WeatherError.invalidResponse }
         var request = URLRequest(url: endpoint)
         request.timeoutInterval = 25
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -115,6 +151,7 @@ enum WeatherService {
         }
         return WeatherSnapshot(
             fetchedAt: Date(),
+            place: place,
             temperature: result.current.temperature,
             weatherCode: result.current.weatherCode,
             windSpeed: result.current.windSpeed,
@@ -379,5 +416,92 @@ enum ClothingAdvice {
         text(maximum: day.maximum, minimum: day.minimum, wind: day.windMaximum,
              precipitationProbability: day.precipitationProbabilityMax,
              weatherCode: day.weatherCode)
+    }
+}
+
+// MARK: - 实时位置（打开 App 取一次，手动刷新再取，不持续定位）
+
+@MainActor
+final class LocationProvider: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var continuation: CheckedContinuation<WeatherPlace?, Never>?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyKilometer
+    }
+
+    /// 成功返回带县/市名的地点；拒绝权限、定位失败或超时返回 nil（调用方回退怀来）
+    func currentPlace() async -> WeatherPlace? {
+        guard CLLocationManager.locationServicesEnabled() else { return nil }
+        switch manager.authorizationStatus {
+        case .denied, .restricted:
+            return nil
+        default:
+            break
+        }
+        return await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            if manager.authorizationStatus == .notDetermined {
+                manager.requestWhenInUseAuthorization()
+            } else {
+                manager.requestLocation()
+            }
+            // 超时兜底，避免一直等
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                self?.finish(nil)
+            }
+        }
+    }
+
+    private func finish(_ place: WeatherPlace?) {
+        guard let continuation = continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: place)
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in
+            switch manager.authorizationStatus {
+            case .authorizedWhenInUse, .authorizedAlways:
+                if self.continuation != nil { manager.requestLocation() }
+            case .denied, .restricted:
+                self.finish(nil)
+            default:
+                break
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager,
+                                     didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last else {
+            Task { @MainActor in self.finish(nil) }
+            return
+        }
+        Task { @MainActor in
+            let placemarks = try? await CLGeocoder().reverseGeocodeLocation(
+                location, preferredLocale: Locale(identifier: "zh_CN"))
+            let mark = placemarks?.first
+            // 中国地址：subLocality 多为县/区（如涿鹿县），locality 为市
+            let name = mark?.subLocality ?? mark?.locality
+                ?? mark?.administrativeArea ?? "当前位置"
+            self.finish(WeatherPlace(
+                name: name,
+                latitude: location.coordinate.latitude,
+                longitude: location.coordinate.longitude,
+                isCurrentLocation: true))
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager,
+                                     didFailWithError error: Error) {
+        // locationUnknown 是暂时拿不到，等超时兜底；其余直接失败回退
+        if let clError = error as? CLError, clError.code == .locationUnknown {
+            return
+        }
+        Task { @MainActor in self.finish(nil) }
     }
 }
