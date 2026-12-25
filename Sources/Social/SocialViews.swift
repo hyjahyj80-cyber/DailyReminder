@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 final class SocialStore: ObservableObject {
@@ -73,11 +74,14 @@ struct SocialRootView: View {
     @ObservedObject private var call = CallManager.shared
 
     var body: some View {
-        Group {
-            if session.isLoggedIn {
-                SocialHomeView(store: store)
-            } else {
-                SocialLoginView()
+        ZStack {
+            AppBackgroundView()
+            Group {
+                if session.isLoggedIn {
+                    SocialHomeView(store: store)
+                } else {
+                    SocialLoginView()
+                }
             }
         }
         .fullScreenCover(isPresented: Binding(
@@ -127,6 +131,7 @@ struct SocialLoginView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("社交")
         }
     }
@@ -240,6 +245,7 @@ struct SocialHomeView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func lastText(_ conv: Conversation) -> String {
@@ -296,6 +302,7 @@ struct SocialHomeView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -333,6 +340,8 @@ struct AddFriendView: View {
                 }
                 if let message { Section { Text(message) } }
             }
+            .scrollContentBackground(.hidden)
+            .background { AppBackgroundView() }
             .navigationTitle("添加好友")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }
@@ -397,6 +406,8 @@ struct CreateGroupView: View {
                         .disabled(busy || selected.isEmpty || title.isEmpty)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background { AppBackgroundView() }
             .navigationTitle("建群聊")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }

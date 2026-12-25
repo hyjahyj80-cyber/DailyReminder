@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 
 struct ChatView: View {
@@ -21,7 +22,9 @@ struct ChatView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
+            AppBackgroundView()
+            VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -70,6 +73,8 @@ struct ChatView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
+            .background(.ultraThinMaterial)
+            }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -115,14 +120,14 @@ struct ChatView: View {
                             Text("\(Int(msg.duration ?? 0))″")
                         }
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(mine ? Color.green.opacity(0.85) : Color.gray.opacity(0.25),
+                        .background(mine ? Color.green.opacity(0.85) : Color.gray.opacity(0.45),
                                     in: RoundedRectangle(cornerRadius: 16))
                         .foregroundStyle(mine ? .white : .primary)
                     }
                 } else {
                     Text(msg.body ?? "")
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(mine ? Color.green.opacity(0.85) : Color.gray.opacity(0.25),
+                        .background(mine ? Color.green.opacity(0.85) : Color.gray.opacity(0.45),
                                     in: RoundedRectangle(cornerRadius: 16))
                         .foregroundStyle(mine ? .white : .primary)
                 }
