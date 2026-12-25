@@ -1,0 +1,324 @@
+import Foundation
+
+enum SupabaseConfig {
+    static let baseURL = "https://czinxkaqnpdppgbeprib.supabase.co"
+    static let publishableKey = "sb_publishable_21UnkVHORUJbzWCWOutUyA_ITRof6uu"
+}
+
+struct Profile: Codable, Identifiable, Hashable {
+    var id: String
+    var phone: String
+    var nickname: String
+    var created_at: String?
+    var displayName: String { nickname.isEmpty ? phone : nickname }
+}
+
+struct Friendship: Codable, Identifiable {
+    var id: String
+    var requester: String
+    var addressee: String
+    var status: String
+    var created_at: String?
+}
+
+struct Conversation: Codable, Identifiable, Hashable {
+    var id: String
+    var type: String
+    var title: String
+    var created_by: String
+    var created_at: String?
+}
+
+struct ConversationMember: Codable {
+    var conversation_id: String
+    var user_id: String
+    var joined_at: String?
+}
+
+struct ChatMessage: Codable, Identifiable {
+    var id: String
+    var conversation_id: String
+    var sender: String
+    var kind: String
+    var body: String?
+    var audio_url: String?
+    var duration: Double?
+    var created_at: String?
+}
+
+struct CallSignal: Codable, Identifiable {
+    var id: String
+    var conversation_id: String
+    var sender: String
+    var kind: String
+    var payload: String
+    var created_at: String?
+}
+
+struct AuthResponse: Codable {
+    var access_token: String?
+    var refresh_token: String?
+    var user: AuthUser?
+}
+struct AuthUser: Codable { var id: String; var email: String? }
+
+enum SocialError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        switch self { case .message(let m): return m }
+    }
+}
+
+@MainActor
+final class SocialSession: ObservableObject {
+    static let shared = SocialSession()
+    @Published var token: String?
+    @Published var userId: String?
+    @Published var phone: String = ""
+    @Published var nickname: String = ""
+    var isLoggedIn: Bool { token != nil && userId != nil }
+    private let defaults = UserDefaults.standard
+
+    init() {
+        token = defaults.string(forKey: "social.token")
+        userId = defaults.string(forKey: "social.userId")
+        phone = defaults.string(forKey: "social.phone") ?? ""
+        nickname = defaults.string(forKey: "social.nickname") ?? ""
+    }
+
+    func save(token: String, userId: String, phone: String, nickname: String) {
+        self.token = token; self.userId = userId; self.phone = phone; self.nickname = nickname
+        defaults.set(token, forKey: "social.token")
+        defaults.set(userId, forKey: "social.userId")
+        defaults.set(phone, forKey: "social.phone")
+        defaults.set(nickname, forKey: "social.nickname")
+    }
+
+    func logout() {
+        token = nil; userId = nil
+        defaults.removeObject(forKey: "social.token")
+        defaults.removeObject(forKey: "social.userId")
+    }
+}
+
+enum SocialAPI {
+    static func email(for phone: String) -> String { "\(phone)@huanghuang.app" }
+
+    private static func request(path: String, method: String = "GET", body: Data? = nil,
+                                contentType: String = "application/json",
+                                authorized: Bool = true) async throws -> Data {
+        guard let url = URL(string: SupabaseConfig.baseURL + path) else {
+            throw SocialError.message("地址错误")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue(SupabaseConfig.publishableKey, forHTTPHeaderField: "apikey")
+        if authorized, let token = await SocialSession.shared.token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        } else {
+            req.setValue("Bearer \(SupabaseConfig.publishableKey)", forHTTPHeaderField: "Authorization")
+        }
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        req.setValue("return=representation", forHTTPHeaderField: "Prefer")
+        req.httpBody = body
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code >= 400 {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw SocialError.message(friendlyError(text, code: code))
+        }
+        return data
+    }
+
+    private static func friendlyError(_ text: String, code: Int) -> String {
+        if text.contains("already registered") || text.contains("already been registered") { return "这个手机号已经注册了，直接登录" }
+        if text.contains("Invalid login credentials") { return "手机号或密码不对" }
+        if text.contains("Password should be") { return "密码至少 6 位" }
+        if text.contains("duplicate key") { return "已经存在，不要重复添加" }
+        if code == 401 { return "登录过期，请重新登录" }
+        return "出错了（\(code)）：\(String(text.prefix(120)))"
+    }
+
+    private static func jsonBody(_ dict: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: dict)) ?? Data()
+    }
+
+    // MARK: Auth
+    static func signUp(phone: String, password: String, nickname: String) async throws {
+        let body = jsonBody(["email": email(for: phone), "password": password])
+        let data = try await request(path: "/auth/v1/signup", method: "POST", body: body, authorized: false)
+        let auth = try JSONDecoder().decode(AuthResponse.self, from: data)
+        guard let token = auth.access_token, let uid = auth.user?.id else {
+            throw SocialError.message("注册成功但没拿到登录状态，请直接登录")
+        }
+        await SocialSession.shared.save(token: token, userId: uid, phone: phone, nickname: nickname)
+        _ = try await request(path: "/rest/v1/profiles", method: "POST",
+                              body: jsonBody(["id": uid, "phone": phone, "nickname": nickname]))
+    }
+
+    static func signIn(phone: String, password: String) async throws {
+        let body = jsonBody(["email": email(for: phone), "password": password])
+        let data = try await request(path: "/auth/v1/token?grant_type=password", method: "POST", body: body, authorized: false)
+        let auth = try JSONDecoder().decode(AuthResponse.self, from: data)
+        guard let token = auth.access_token, let uid = auth.user?.id else {
+            throw SocialError.message("登录失败")
+        }
+        await SocialSession.shared.save(token: token, userId: uid, phone: phone, nickname: "")
+        if let me = try? await profile(id: uid) {
+            await SocialSession.shared.save(token: token, userId: uid, phone: me.phone, nickname: me.nickname)
+        } else {
+            _ = try? await request(path: "/rest/v1/profiles", method: "POST",
+                                   body: jsonBody(["id": uid, "phone": phone, "nickname": ""]))
+        }
+    }
+
+    // MARK: Profiles / friends
+    static func profile(id: String) async throws -> Profile? {
+        let data = try await request(path: "/rest/v1/profiles?id=eq.\(id)&select=*")
+        return try JSONDecoder().decode([Profile].self, from: data).first
+    }
+
+    static func searchProfile(phone: String) async throws -> Profile? {
+        let data = try await request(path: "/rest/v1/profiles?phone=eq.\(phone)&select=*")
+        return try JSONDecoder().decode([Profile].self, from: data).first
+    }
+
+    static func profiles(ids: [String]) async throws -> [Profile] {
+        guard !ids.isEmpty else { return [] }
+        let list = ids.joined(separator: ",")
+        let data = try await request(path: "/rest/v1/profiles?id=in.(\(list))&select=*")
+        return try JSONDecoder().decode([Profile].self, from: data)
+    }
+
+    static func friendships() async throws -> [Friendship] {
+        guard let me = await SocialSession.shared.userId else { return [] }
+        let data = try await request(path: "/rest/v1/friendships?or=(requester.eq.\(me),addressee.eq.\(me))&select=*&order=created_at.desc")
+        return try JSONDecoder().decode([Friendship].self, from: data)
+    }
+
+    static func sendFriendRequest(to otherId: String) async throws {
+        guard let me = await SocialSession.shared.userId else { return }
+        _ = try await request(path: "/rest/v1/friendships", method: "POST",
+                              body: jsonBody(["requester": me, "addressee": otherId, "status": "pending"]))
+    }
+
+    static func acceptFriendship(id: String) async throws {
+        _ = try await request(path: "/rest/v1/friendships?id=eq.\(id)", method: "PATCH",
+                              body: jsonBody(["status": "accepted"]))
+    }
+
+    // MARK: Conversations
+    static func myConversations() async throws -> (conversations: [Conversation], members: [ConversationMember]) {
+        guard let me = await SocialSession.shared.userId else { return ([], []) }
+        let mData = try await request(path: "/rest/v1/conversation_members?user_id=eq.\(me)&select=*")
+        let myMembers = try JSONDecoder().decode([ConversationMember].self, from: mData)
+        let ids = myMembers.map { $0.conversation_id }
+        guard !ids.isEmpty else { return ([], []) }
+        let list = ids.joined(separator: ",")
+        let cData = try await request(path: "/rest/v1/conversations?id=in.(\(list))&select=*&order=created_at.desc")
+        let convs = try JSONDecoder().decode([Conversation].self, from: cData)
+        let allData = try await request(path: "/rest/v1/conversation_members?conversation_id=in.(\(list))&select=*")
+        let members = try JSONDecoder().decode([ConversationMember].self, from: allData)
+        return (convs, members)
+    }
+
+    static func createConversation(type: String, title: String, memberIds: [String]) async throws -> Conversation {
+        guard let me = await SocialSession.shared.userId else { throw SocialError.message("未登录") }
+        let data = try await request(path: "/rest/v1/conversations", method: "POST",
+                                     body: jsonBody(["type": type, "title": title, "created_by": me]))
+        guard let conv = try JSONDecoder().decode([Conversation].self, from: data).first else {
+            throw SocialError.message("建会话失败")
+        }
+        let rows: [[String: Any]] = memberIds.map { ["conversation_id": conv.id, "user_id": $0] }
+        let rowsData = (try? JSONSerialization.data(withJSONObject: rows)) ?? Data()
+        _ = try await request(path: "/rest/v1/conversation_members", method: "POST", body: rowsData)
+        return conv
+    }
+
+    static func directConversation(with otherId: String) async throws -> Conversation {
+        guard let me = await SocialSession.shared.userId else { throw SocialError.message("未登录") }
+        let (convs, members) = try await myConversations()
+        for conv in convs where conv.type == "direct" {
+            let ids = Set(members.filter { $0.conversation_id == conv.id }.map { $0.user_id })
+            if ids == Set([me, otherId]) { return conv }
+        }
+        return try await createConversation(type: "direct", title: "", memberIds: [me, otherId])
+    }
+
+    // MARK: Messages
+    static func messages(conversationId: String) async throws -> [ChatMessage] {
+        let data = try await request(path: "/rest/v1/messages?conversation_id=eq.\(conversationId)&select=*&order=created_at.asc&limit=500")
+        return try JSONDecoder().decode([ChatMessage].self, from: data)
+    }
+
+    static func recentMessages(conversationIds: [String]) async throws -> [ChatMessage] {
+        guard !conversationIds.isEmpty else { return [] }
+        let list = conversationIds.joined(separator: ",")
+        let data = try await request(path: "/rest/v1/messages?conversation_id=in.(\(list))&select=*&order=created_at.desc&limit=200")
+        return try JSONDecoder().decode([ChatMessage].self, from: data)
+    }
+
+    static func sendText(conversationId: String, body: String) async throws {
+        guard let me = await SocialSession.shared.userId else { return }
+        _ = try await request(path: "/rest/v1/messages", method: "POST",
+                              body: jsonBody(["conversation_id": conversationId, "sender": me, "kind": "text", "body": body]))
+    }
+
+    static func sendVoice(conversationId: String, fileURL: URL, duration: Double) async throws {
+        guard let me = await SocialSession.shared.userId else { return }
+        let name = "\(UUID().uuidString).m4a"
+        let audio = try Data(contentsOf: fileURL)
+        _ = try await request(path: "/storage/v1/object/voice/\(name)", method: "POST",
+                              body: audio, contentType: "audio/mp4")
+        let publicURL = "\(SupabaseConfig.baseURL)/storage/v1/object/public/voice/\(name)"
+        _ = try await request(path: "/rest/v1/messages", method: "POST",
+                              body: jsonBody(["conversation_id": conversationId, "sender": me, "kind": "voice",
+                                              "audio_url": publicURL, "duration": duration]))
+    }
+
+    // MARK: Call signals
+    static func sendSignal(conversationId: String, kind: String, payload: String) async throws {
+        guard let me = await SocialSession.shared.userId else { return }
+        _ = try await request(path: "/rest/v1/call_signals", method: "POST",
+                              body: jsonBody(["conversation_id": conversationId, "sender": me, "kind": kind, "payload": payload]))
+    }
+
+    static func signals(conversationId: String, after: String?) async throws -> [CallSignal] {
+        guard let me = await SocialSession.shared.userId else { return [] }
+        var path = "/rest/v1/call_signals?conversation_id=eq.\(conversationId)&sender=neq.\(me)&select=*&order=created_at.asc&limit=100"
+        if let after { path += "&created_at=gt.\(after)" }
+        let data = try await request(path: path)
+        return try JSONDecoder().decode([CallSignal].self, from: data)
+    }
+
+    static func recentRings() async throws -> [CallSignal] {
+        guard let me = await SocialSession.shared.userId else { return [] }
+        let data = try await request(path: "/rest/v1/call_signals?kind=eq.ring&sender=neq.\(me)&select=*&order=created_at.desc&limit=5")
+        return try JSONDecoder().decode([CallSignal].self, from: data)
+    }
+}
+
+func socialTimeText(_ iso: String?) -> String {
+    guard let iso else { return "" }
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var date = parser.date(from: iso)
+    if date == nil {
+        parser.formatOptions = [.withInternetDateTime]
+        date = parser.date(from: iso)
+    }
+    guard let date else { return "" }
+    let fmt = DateFormatter()
+    fmt.locale = Locale(identifier: "zh_CN")
+    fmt.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "M月d日 HH:mm"
+    return fmt.string(from: date)
+}
+
+func parseISODate(_ iso: String?) -> Date? {
+    guard let iso else { return nil }
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = parser.date(from: iso) { return d }
+    parser.formatOptions = [.withInternetDateTime]
+    return parser.date(from: iso)
+}

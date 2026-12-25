@@ -11,7 +11,12 @@ struct DailyReminderApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            TabView {
+                ContentView()
+                    .tabItem { Label("天气", systemImage: "cloud.sun.fill") }
+                SocialRootView()
+                    .tabItem { Label("社交", systemImage: "message.fill") }
+            }
                 .preferredColorScheme(.dark)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
                 .environment(\.calendar, WeatherDates.calendar)
