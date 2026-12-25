@@ -75,7 +75,7 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if conversation.type == "direct" {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
                         CallManager.shared.startCall(conversationId: conversation.id, peerName: peerName, video: false)
                     } label: { Image(systemName: "phone.fill") }

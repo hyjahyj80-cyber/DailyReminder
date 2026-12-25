@@ -170,26 +170,39 @@ struct SocialHomeView: View {
             }
             .navigationTitle("社交")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Menu {
                         Text("\(session.nickname) \(session.phone)")
                         Button("退出登录", role: .destructive) { session.logout() }
                     } label: { Image(systemName: "person.circle") }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button { showSearch = true } label: { Label("添加好友", systemImage: "person.badge.plus") }
                         Button { showGroup = true } label: { Label("建群聊", systemImage: "person.3") }
                     } label: { Image(systemName: "plus") }
                 }
             }
-            .navigationDestination(item: $openConversation) { conv in
-                ChatView(conversation: conv, title: store.title(for: conv),
-                         peerName: store.otherProfile(for: conv)?.displayName ?? store.title(for: conv))
+            .background {
+                NavigationLink(isActive: Binding(
+                    get: { openConversation != nil },
+                    set: { if !$0 { openConversation = nil } }
+                )) {
+                    if let conv = openConversation {
+                        ChatView(conversation: conv, title: store.title(for: conv),
+                                 peerName: store.otherProfile(for: conv)?.displayName ?? store.title(for: conv))
+                    }
+                } label: { EmptyView() }
+                .hidden()
             }
             .sheet(isPresented: $showSearch) { AddFriendView(store: store) }
             .sheet(isPresented: $showGroup) {
-                CreateGroupView(store: store) { conv in openConversation = conv }
+                CreateGroupView(store: store) { conv in
+                    Task {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        openConversation = conv
+                    }
+                }
             }
             .task {
                 while !Task.isCancelled {
@@ -322,7 +335,7 @@ struct AddFriendView: View {
             }
             .navigationTitle("添加好友")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }
             }
         }
     }
@@ -386,7 +399,7 @@ struct CreateGroupView: View {
             }
             .navigationTitle("建群聊")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }
             }
         }
     }
