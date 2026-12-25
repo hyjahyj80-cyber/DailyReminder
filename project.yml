@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "1.2"
+    CURRENT_PROJECT_VERSION: "3"
 targets:
   DailyReminder:
     type: application
@@ -27,6 +27,7 @@ targets:
       properties:
         CFBundleDisplayName: 黄黄每日天气提醒
         CFBundleDevelopmentRegion: zh-Hans
+        NSMicrophoneUsageDescription: 录制你自己的提醒声音，用作每日天气提醒的铃声和播报开场。
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:

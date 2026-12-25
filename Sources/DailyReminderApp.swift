@@ -86,6 +86,10 @@ final class ReminderModel: ObservableObject {
         requestSchedule()
     }
 
+    func reschedule() {
+        requestSchedule()
+    }
+
     func activate() async {
         requestSchedule()
         await refresh()
@@ -185,8 +189,16 @@ final class ReminderModel: ObservableObject {
             let (day, date) = item
             let content = UNMutableNotificationContent()
             content.title = "\(WeatherDates.fullDate(day.date)) · 黄黄每日天气提醒"
-            content.body = "怀来：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。"
-            content.sound = .default
+            let precip = PrecipitationSummary.text(
+                for: PrecipitationSummary.hours(in: snapshot, for: day))
+            content.body = "怀来：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。\(precip)。穿衣提醒：\(ClothingAdvice.text(for: day))点开听语音播报。"
+            if defaults.bool(forKey: "recording.useForNotification"),
+               RecordingStore.exists {
+                content.sound = UNNotificationSound(
+                    named: UNNotificationSoundName(RecordingStore.fileName))
+            } else {
+                content.sound = .default
+            }
             var components = WeatherDates.calendar.dateComponents(
                 [.year, .month, .day, .hour, .minute, .second], from: date
             )

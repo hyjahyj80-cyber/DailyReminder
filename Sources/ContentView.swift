@@ -7,14 +7,21 @@ import PhotosUI
 struct ContentView: View {
     @StateObject private var model = ReminderModel()
     @StateObject private var announcer = SpeechAnnouncer()
+    @StateObject private var recorder = VoiceRecorder()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @AppStorage("speech.autoSpeak") private var autoSpeak = true
+    @AppStorage("speech.voiceIdentifier") private var voiceIdentifier = ""
+    @AppStorage("speech.rate") private var speechRate = 0.48
+    @AppStorage("recording.useForNotification") private var useRecordingForNotification = false
+    @AppStorage("recording.playFirst") private var playRecordingFirst = false
+    @State private var wasBackground = false
     @State private var hasSpokenThisLaunch = false
     @State private var pickerItem: PhotosPickerItem? = nil
     @State private var backgroundImage: UIImage? = nil
 
     var body: some View {
+        NavigationStack {
         ZStack {
             backgroundView
 
@@ -32,6 +39,7 @@ struct ContentView: View {
                                 .foregroundStyle(.white.opacity(0.7))
                             weatherCard(at: context.date)
                                 .padding(.top, 18)
+                            clothingCard
                         }
                     }
                     reminderCard
@@ -48,14 +56,29 @@ struct ContentView: View {
             }
             .refreshable { await model.refresh() }
         }
+        .navigationBarHidden(true)
+        }
         .tint(.cyan)
         .task {
             backgroundImage = BackgroundStore.load()
             await model.activate()
+            // 断网只有缓存时 fetchedAt 不变，这里兜底播报一次（点通知打开也走这条）
+            if autoSpeak, !hasSpokenThisLaunch, model.weather != nil {
+                hasSpokenThisLaunch = true
+                speakWeather()
+            }
         }
         .onChange(of: scenePhase) { phase in
+            if phase == .background {
+                wasBackground = true
+            }
             if phase == .active {
                 Task { await model.activate() }
+                // 从后台点通知/图标回来时自动播报
+                if wasBackground, autoSpeak, model.weather != nil {
+                    wasBackground = false
+                    speakWeather()
+                }
             }
         }
         // 天气首次加载成功后自动播报一次，之后刷新不重复播
@@ -106,8 +129,17 @@ struct ContentView: View {
             WeatherDates.calendar.isDate($0.date, inSameDayAs: now)
         }) {
             text += "今天最高\(WeatherText.spokenTemperature(today.maximum))，最低\(WeatherText.spokenTemperature(today.minimum))。"
+            text += PrecipitationSummary.text(
+                for: PrecipitationSummary.hours(in: weather, for: today)) + "。"
+            text += "穿衣提醒：" + ClothingAdvice.text(for: today)
         }
-        announcer.speak(text)
+        if playRecordingFirst, RecordingStore.exists {
+            announcer.playRecordingThenSpeak(
+                url: RecordingStore.fileURL, text: text,
+                voiceIdentifier: voiceIdentifier, rate: Float(speechRate))
+        } else {
+            announcer.speak(text, voiceIdentifier: voiceIdentifier, rate: Float(speechRate))
+        }
     }
 
     private var header: some View {
@@ -234,8 +266,16 @@ struct ContentView: View {
 
             if let weather = model.weather {
                 ForEach(Array(weather.days.prefix(7).enumerated()), id: \.offset) { _, day in
-                    forecastRow(day)
+                    NavigationLink {
+                        DayDetailView(day: day, hours: PrecipitationSummary.hours(in: weather, for: day))
+                    } label: {
+                        forecastRow(day)
+                    }
+                    .buttonStyle(.plain)
                 }
+                Text("点任意一天查看逐小时天气和下雨下雪时段")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.5))
             } else {
                 Text(model.isLoading ? "正在获取预报…" : "暂无预报数据")
                     .font(.subheadline)
@@ -270,6 +310,9 @@ struct ContentView: View {
 
             Text("\(WeatherText.temperature(day.minimum)) ~ \(WeatherText.temperature(day.maximum))")
                 .font(.subheadline.weight(.medium))
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.4))
         }
         .padding(.vertical, 4)
     }
@@ -294,6 +337,12 @@ struct ContentView: View {
             }
             .disabled(model.weather == nil)
 
+            Divider().overlay(.white.opacity(0.1))
+            voiceSettings
+            Divider().overlay(.white.opacity(0.1))
+            recordingSettings
+            Divider().overlay(.white.opacity(0.1))
+
             PhotosPicker(selection: $pickerItem, matching: .images) {
                 Label("更换背景图片", systemImage: "photo.on.rectangle")
                     .font(.subheadline.weight(.medium))
@@ -313,15 +362,138 @@ struct ContentView: View {
         .padding(22)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
     }
+
+    private var clothingCard: some View {
+        Group {
+            if let weather = model.weather,
+               let today = weather.days.first(where: {
+                   WeatherDates.calendar.isDate($0.date, inSameDayAs: Date())
+               }) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("穿衣提醒", systemImage: "tshirt")
+                        .font(.headline)
+                        .foregroundStyle(.cyan)
+                    Text(ClothingAdvice.text(for: today))
+                        .font(.subheadline)
+                    Text(PrecipitationSummary.text(
+                        for: PrecipitationSummary.hours(in: weather, for: today)))
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
+            }
+        }
+    }
+
+    private var chineseVoices: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("zh") }
+            .sorted { $0.name < $1.name }
+    }
+
+    private var voiceSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("播报声音", systemImage: "person.wave.2")
+                .font(.subheadline.weight(.semibold))
+            Picker("声音", selection: $voiceIdentifier) {
+                Text("系统默认中文").tag("")
+                ForEach(chineseVoices, id: \.identifier) { voice in
+                    Text("\(voice.name)（\(voice.language)）").tag(voice.identifier)
+                }
+            }
+            .pickerStyle(.menu)
+            HStack {
+                Text("语速").font(.subheadline)
+                Slider(value: $speechRate, in: 0.35...0.65)
+                Text(String(format: "%.2f", speechRate))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            Button {
+                announcer.speak("你好，我是黄黄每日天气提醒，今天怀来天气不错。",
+                                voiceIdentifier: voiceIdentifier, rate: Float(speechRate))
+            } label: {
+                Label("试听声音", systemImage: "play.circle")
+                    .font(.subheadline.weight(.medium))
+            }
+            Text("想要更多声音：在 iPhone 设置 → 辅助功能 → 朗读内容 → 声音 里下载中文声音（如晓晓等增强版），下载后会自动出现在上面的列表里。")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var recordingSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("我的录音", systemImage: "mic.circle")
+                .font(.subheadline.weight(.semibold))
+            Text("录一段自己的声音（最长 30 秒），可以当每日提醒的通知铃声，比如录一句「黄英杰起床看天气了」。")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 16) {
+                Button {
+                    if recorder.isRecording {
+                        recorder.stopRecording()
+                        model.reschedule()
+                    } else {
+                        recorder.startRecording()
+                    }
+                } label: {
+                    Label(recorder.isRecording ? "停止（\(recorder.secondsLeft)秒）" : "开始录音",
+                          systemImage: recorder.isRecording ? "stop.circle.fill" : "record.circle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(recorder.isRecording ? .red : .cyan)
+                }
+                if recorder.hasRecording && !recorder.isRecording {
+                    Button {
+                        recorder.play()
+                    } label: {
+                        Label("试听", systemImage: "play.circle")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    Button(role: .destructive) {
+                        recorder.deleteRecording()
+                        model.reschedule()
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+            }
+            if let message = recorder.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Toggle(isOn: $useRecordingForNotification) {
+                Text("提醒用我的录音当铃声").font(.subheadline)
+            }
+            .tint(.cyan)
+            .disabled(!recorder.hasRecording)
+            .onChange(of: useRecordingForNotification) { _ in model.reschedule() }
+            Toggle(isOn: $playRecordingFirst) {
+                Text("播报前先放我的录音").font(.subheadline)
+            }
+            .tint(.cyan)
+            .disabled(!recorder.hasRecording)
+        }
+    }
 }
 
 // MARK: - 语音播报
 
 @MainActor
-final class SpeechAnnouncer: ObservableObject {
+final class SpeechAnnouncer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    private var player: AVAudioPlayer?
+    private var pendingText: String?
+    private var pendingVoiceIdentifier = ""
+    private var pendingRate: Float = 0.48
 
-    func speak(_ text: String) {
+    func speak(_ text: String, voiceIdentifier: String = "", rate: Float = 0.48) {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? session.setActive(true)
@@ -329,10 +501,243 @@ final class SpeechAnnouncer: ObservableObject {
             synthesizer.stopSpeaking(at: .immediate)
         }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = 0.48
+        if !voiceIdentifier.isEmpty,
+           let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) {
+            utterance.voice = voice
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        }
+        utterance.rate = rate
         utterance.pitchMultiplier = 1.0
         synthesizer.speak(utterance)
+    }
+
+    func playRecordingThenSpeak(url: URL, text: String,
+                                voiceIdentifier: String, rate: Float) {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
+        guard let audioPlayer = try? AVAudioPlayer(contentsOf: url) else {
+            speak(text, voiceIdentifier: voiceIdentifier, rate: rate)
+            return
+        }
+        pendingText = text
+        pendingVoiceIdentifier = voiceIdentifier
+        pendingRate = rate
+        player = audioPlayer
+        audioPlayer.delegate = self
+        audioPlayer.play()
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            if let text = self.pendingText {
+                self.pendingText = nil
+                self.speak(text, voiceIdentifier: self.pendingVoiceIdentifier,
+                           rate: self.pendingRate)
+            }
+        }
+    }
+}
+
+// MARK: - 我的录音（存 Library/Sounds，可作通知铃声）
+
+enum RecordingStore {
+    static let fileName = "myvoice.wav"
+    static var fileURL: URL {
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        let sounds = library.appendingPathComponent("Sounds", isDirectory: true)
+        try? FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
+        return sounds.appendingPathComponent(fileName)
+    }
+    static var exists: Bool {
+        FileManager.default.fileExists(atPath: fileURL.path)
+    }
+}
+
+@MainActor
+final class VoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
+    @Published private(set) var isRecording = false
+    @Published private(set) var hasRecording = RecordingStore.exists
+    @Published private(set) var secondsLeft = 30
+    @Published private(set) var message: String? = nil
+    private var recorder: AVAudioRecorder?
+    private var player: AVAudioPlayer?
+    private var timer: Timer?
+
+    func startRecording() {
+        let session = AVAudioSession.sharedInstance()
+        session.requestRecordPermission { [weak self] granted in
+            Task { @MainActor in
+                guard let self = self else { return }
+                guard granted else {
+                    self.message = "没有麦克风权限，请在系统设置里允许本 App 使用麦克风。"
+                    return
+                }
+                self.beginRecording()
+            }
+        }
+    }
+
+    private func beginRecording() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker])
+            try session.setActive(true)
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                AVSampleRateKey: 22050.0,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false
+            ]
+            let audioRecorder = try AVAudioRecorder(url: RecordingStore.fileURL,
+                                                    settings: settings)
+            audioRecorder.delegate = self
+            audioRecorder.record(forDuration: 29)
+            recorder = audioRecorder
+            isRecording = true
+            secondsLeft = 30
+            message = nil
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self = self, self.isRecording else { return }
+                    self.secondsLeft = max(0, self.secondsLeft - 1)
+                }
+            }
+        } catch {
+            message = "录音启动失败，请重试。"
+        }
+    }
+
+    func stopRecording() {
+        recorder?.stop()
+    }
+
+    func play() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
+        player = try? AVAudioPlayer(contentsOf: RecordingStore.fileURL)
+        player?.play()
+    }
+
+    func deleteRecording() {
+        try? FileManager.default.removeItem(at: RecordingStore.fileURL)
+        hasRecording = false
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder,
+                                                     successfully flag: Bool) {
+        Task { @MainActor in
+            self.isRecording = false
+            self.timer?.invalidate()
+            self.hasRecording = RecordingStore.exists
+            if !flag {
+                self.message = "录音没有保存成功，请重新录。"
+            }
+        }
+    }
+}
+
+// MARK: - 某天逐小时详情
+
+struct DayDetailView: View {
+    let day: ForecastDay
+    let hours: [HourlyPoint]
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.06, green: 0.10, blue: 0.19), .black],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(WeatherDates.fullDate(day.date))
+                            .font(.title3.weight(.bold))
+                        Text("怀来 · \(WeatherCondition.description(day.weatherCode)) · \(WeatherText.temperature(day.minimum)) ~ \(WeatherText.temperature(day.maximum))")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                        Label(PrecipitationSummary.text(for: hours),
+                              systemImage: hours.contains(where: { $0.isSnow })
+                                ? "cloud.snow.fill" : "cloud.rain.fill")
+                            .font(.headline)
+                            .foregroundStyle(.cyan)
+                        Text("穿衣提醒：" + ClothingAdvice.text(for: day))
+                            .font(.subheadline)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(20)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
+
+                    if hours.isEmpty {
+                        Text("暂无逐小时数据，请联网刷新后再看。")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(hours) { point in
+                                hourRow(point)
+                                if point.hour != 23 {
+                                    Divider().overlay(.white.opacity(0.08))
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
+                    }
+                }
+                .padding(24)
+            }
+        }
+        .navigationTitle(WeatherDates.monthDay(day.date))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func hourRow(_ point: HourlyPoint) -> some View {
+        HStack(spacing: 10) {
+            Text(String(format: "%02d时", point.hour))
+                .font(.subheadline.monospacedDigit())
+                .frame(width: 48, alignment: .leading)
+            Image(systemName: WeatherCondition.symbol(point.weatherCode))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(point.hasPrecipitation ? .cyan : .white.opacity(0.7))
+                .frame(width: 26)
+            Text(WeatherCondition.description(point.weatherCode))
+                .font(.subheadline)
+                .frame(width: 64, alignment: .leading)
+            Text(WeatherText.temperature(point.temperature))
+                .font(.subheadline.weight(.medium))
+                .frame(width: 52, alignment: .leading)
+            Spacer(minLength: 0)
+            if point.hasPrecipitation || point.precipitationProbability >= 30 {
+                Text(precipitationText(point))
+                    .font(.caption)
+                    .foregroundStyle(.cyan)
+            }
+        }
+        .padding(.vertical, 8)
+        .background(point.hasPrecipitation ? Color.cyan.opacity(0.10) : Color.clear)
+    }
+
+    private func precipitationText(_ point: HourlyPoint) -> String {
+        var parts: [String] = []
+        if point.isSnow {
+            parts.append(point.snowfall > 0
+                ? String(format: "雪 %.1fcm", point.snowfall) : "有雪")
+        } else if point.isRain {
+            parts.append(point.precipitation > 0
+                ? String(format: "雨 %.1fmm", point.precipitation) : "有雨")
+        }
+        parts.append("概率\(point.precipitationProbability)%")
+        return parts.joined(separator: " · ")
     }
 }
 

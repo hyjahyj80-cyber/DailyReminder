@@ -6,6 +6,50 @@ struct WeatherSnapshot: Codable, Sendable {
     let weatherCode: Int
     let windSpeed: Double
     let days: [ForecastDay]
+    var hours: [HourlyPoint] = []
+
+    enum CodingKeys: String, CodingKey {
+        case fetchedAt, temperature, weatherCode, windSpeed, days, hours
+    }
+
+    init(fetchedAt: Date, temperature: Double, weatherCode: Int,
+         windSpeed: Double, days: [ForecastDay], hours: [HourlyPoint] = []) {
+        self.fetchedAt = fetchedAt
+        self.temperature = temperature
+        self.weatherCode = weatherCode
+        self.windSpeed = windSpeed
+        self.days = days
+        self.hours = hours
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fetchedAt = try c.decode(Date.self, forKey: .fetchedAt)
+        temperature = try c.decode(Double.self, forKey: .temperature)
+        weatherCode = try c.decode(Int.self, forKey: .weatherCode)
+        windSpeed = try c.decode(Double.self, forKey: .windSpeed)
+        days = try c.decode([ForecastDay].self, forKey: .days)
+        hours = try c.decodeIfPresent([HourlyPoint].self, forKey: .hours) ?? []
+    }
+}
+
+struct HourlyPoint: Codable, Sendable, Identifiable {
+    let date: Date
+    let temperature: Double
+    let weatherCode: Int
+    let precipitationProbability: Int
+    let precipitation: Double
+    let snowfall: Double
+    var id: Date { date }
+    var hour: Int { WeatherDates.calendar.component(.hour, from: date) }
+    var isSnow: Bool {
+        snowfall > 0 || [71, 73, 75, 77, 85, 86].contains(weatherCode)
+    }
+    var isRain: Bool {
+        !isSnow && (precipitation > 0 ||
+            [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99].contains(weatherCode))
+    }
+    var hasPrecipitation: Bool { isSnow || isRain }
 }
 
 struct ForecastDay: Codable, Sendable {
@@ -13,10 +57,12 @@ struct ForecastDay: Codable, Sendable {
     let weatherCode: Int
     let maximum: Double
     let minimum: Double
+    var windMaximum: Double? = nil
+    var precipitationProbabilityMax: Int? = nil
 }
 
 enum WeatherService {
-    private static let endpoint = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=40.404&longitude=115.51&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Asia%2FShanghai&forecast_days=8")!
+    private static let endpoint = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=40.404&longitude=115.51&current=temperature_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,precipitation_probability_max&hourly=temperature_2m,weather_code,precipitation_probability,precipitation,snowfall&timezone=Asia%2FShanghai&forecast_days=8")!
 
     static func fetch() async throws -> WeatherSnapshot {
         var request = URLRequest(url: endpoint)
@@ -48,21 +94,39 @@ enum WeatherService {
                 date: date,
                 weatherCode: daily.weatherCode[index],
                 maximum: daily.maximum[index],
-                minimum: daily.minimum[index]
+                minimum: daily.minimum[index],
+                windMaximum: daily.windMaximum?[safe: index] ?? nil,
+                precipitationProbabilityMax: daily.precipitationProbabilityMax?[safe: index] ?? nil
             )
+        }
+        var hours: [HourlyPoint] = []
+        if let hourly = result.hourly {
+            for index in hourly.time.indices {
+                guard let date = WeatherDates.parseHourly(hourly.time[index]) else { continue }
+                hours.append(HourlyPoint(
+                    date: date,
+                    temperature: hourly.temperature[safe: index] ?? 0,
+                    weatherCode: hourly.weatherCode[safe: index] ?? 0,
+                    precipitationProbability: (hourly.precipitationProbability?[safe: index] ?? nil) ?? 0,
+                    precipitation: hourly.precipitation[safe: index] ?? 0,
+                    snowfall: hourly.snowfall[safe: index] ?? 0
+                ))
+            }
         }
         return WeatherSnapshot(
             fetchedAt: Date(),
             temperature: result.current.temperature,
             weatherCode: result.current.weatherCode,
             windSpeed: result.current.windSpeed,
-            days: days
+            days: days,
+            hours: hours
         )
     }
 
     private struct APIResponse: Decodable {
         let current: Current
         let daily: Daily
+        let hourly: Hourly?
 
         struct Current: Decodable {
             let temperature: Double
@@ -81,12 +145,34 @@ enum WeatherService {
             let weatherCode: [Int]
             let maximum: [Double]
             let minimum: [Double]
+            let windMaximum: [Double?]?
+            let precipitationProbabilityMax: [Int?]?
 
             enum CodingKeys: String, CodingKey {
                 case time
                 case weatherCode = "weather_code"
                 case maximum = "temperature_2m_max"
                 case minimum = "temperature_2m_min"
+                case windMaximum = "wind_speed_10m_max"
+                case precipitationProbabilityMax = "precipitation_probability_max"
+            }
+        }
+
+        struct Hourly: Decodable {
+            let time: [String]
+            let temperature: [Double]
+            let weatherCode: [Int]
+            let precipitationProbability: [Int?]?
+            let precipitation: [Double]
+            let snowfall: [Double]
+
+            enum CodingKeys: String, CodingKey {
+                case time
+                case temperature = "temperature_2m"
+                case weatherCode = "weather_code"
+                case precipitationProbability = "precipitation_probability"
+                case precipitation
+                case snowfall
             }
         }
     }
@@ -113,6 +199,15 @@ enum WeatherDates {
         return calendar.date(from: DateComponents(
             year: parts[0], month: parts[1], day: parts[2]
         ))
+    }
+
+    static func parseHourly(_ text: String) -> Date? {
+        // 形如 2026-12-26T14:00（北京时间）
+        let halves = text.split(separator: "T")
+        guard halves.count == 2,
+              let day = parse(String(halves[0])),
+              let hour = Int(halves[1].prefix(2)) else { return nil }
+        return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day)
     }
 
     static func dateOnly(_ date: Date) -> String {
@@ -203,5 +298,86 @@ enum WeatherCondition {
         case 95, 96, 99: return "cloud.bolt.rain.fill"
         default: return "cloud.fill"
         }
+    }
+}
+
+
+extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+// MARK: - 降水时段总结
+
+enum PrecipitationSummary {
+    static func hours(in snapshot: WeatherSnapshot, for day: ForecastDay) -> [HourlyPoint] {
+        snapshot.hours
+            .filter { WeatherDates.calendar.isDate($0.date, inSameDayAs: day.date) }
+            .sorted { $0.date < $1.date }
+    }
+
+    static func text(for hours: [HourlyPoint]) -> String {
+        let wet = hours.filter { $0.hasPrecipitation }
+        guard !wet.isEmpty else { return "全天无降水" }
+        var parts: [String] = []
+        var start = wet[0]
+        var previous = wet[0]
+        func flush() {
+            let label = WeatherCondition.description(start.weatherCode)
+            if start.hour == previous.hour {
+                parts.append("\(start.hour)时有\(label)")
+            } else {
+                parts.append("\(start.hour)时-\(previous.hour + 1)时有\(label)")
+            }
+        }
+        for point in wet.dropFirst() {
+            if point.hour == previous.hour + 1 && point.isSnow == start.isSnow {
+                previous = point
+            } else {
+                flush()
+                start = point
+                previous = point
+            }
+        }
+        flush()
+        return parts.joined(separator: "，")
+    }
+}
+
+// MARK: - 穿衣建议
+
+enum ClothingAdvice {
+    static func text(maximum: Double, minimum: Double, wind: Double?,
+                     precipitationProbability: Int?, weatherCode: Int) -> String {
+        var items: [String] = []
+        switch minimum {
+        case ..<(-10): items.append("长款羽绒服、棉裤、帽子手套围巾全上")
+        case -10..<0: items.append("羽绒服加保暖内衣，戴帽子手套")
+        case 0..<8: items.append("厚外套或薄羽绒服")
+        case 8..<16: items.append("外套加长袖")
+        case 16..<24: items.append("长袖或薄外套")
+        default: items.append("短袖，注意防晒补水")
+        }
+        if maximum - minimum >= 12 {
+            items.append("昼夜温差大，方便穿脱")
+        }
+        if let wind = wind, wind >= 30 {
+            items.append("风大，穿防风外套")
+        }
+        let snowy = [71, 73, 75, 77, 85, 86].contains(weatherCode)
+        let rainy = [51, 53, 55, 61, 63, 65, 80, 81, 82, 95].contains(weatherCode)
+        if snowy {
+            items.append("有雪，穿防滑保暖鞋")
+        } else if rainy || (precipitationProbability ?? 0) >= 50 {
+            items.append("记得带伞")
+        }
+        return items.joined(separator: "；") + "。"
+    }
+
+    static func text(for day: ForecastDay) -> String {
+        text(maximum: day.maximum, minimum: day.minimum, wind: day.windMaximum,
+             precipitationProbability: day.precipitationProbabilityMax,
+             weatherCode: day.weatherCode)
     }
 }
