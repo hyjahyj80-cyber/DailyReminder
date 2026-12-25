@@ -146,7 +146,25 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private func weatherCard(at date: Date) -> some View {
+        if let weather = model.weather,
+           let today = weather.days.first(where: {
+               WeatherDates.calendar.isDate($0.date, inSameDayAs: date)
+           }) {
+            NavigationLink {
+                DayDetailView(day: today, placeName: weather.placeName,
+                              hours: PrecipitationSummary.hours(in: weather, for: today))
+            } label: {
+                weatherCardContent(at: date, showHourlyHint: true)
+            }
+            .buttonStyle(.plain)
+        } else {
+            weatherCardContent(at: date, showHourlyHint: false)
+        }
+    }
+
+    private func weatherCardContent(at date: Date, showHourlyHint: Bool) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Label(model.weather?.placeName ?? (model.useLiveLocation ? "正在定位…" : "怀来"),
                   systemImage: model.useLiveLocation ? "location.fill" : "mappin.and.ellipse")
@@ -205,10 +223,25 @@ struct ContentView: View {
                     .font(.footnote)
                     .foregroundStyle(.orange)
             }
+
+            if showHourlyHint {
+                HStack {
+                    Text("查看逐小时")
+                        .font(.subheadline.weight(.semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text("几点几度 · 几点下雨下雪")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .foregroundStyle(.cyan)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(22)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
+        .contentShape(RoundedRectangle(cornerRadius: 24))
     }
 
     private var forecastCard: some View {
