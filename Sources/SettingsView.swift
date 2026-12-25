@@ -325,6 +325,22 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
+            if let qrURL = Bundle.main.url(forResource: "AuthorWechatQR", withExtension: "jpg")
+                ?? Bundle.main.url(forResource: "AuthorWechatQR", withExtension: "jpg", subdirectory: "Resources"),
+               let qrImage = UIImage(contentsOfFile: qrURL.path) {
+                VStack(spacing: 8) {
+                    Image(uiImage: qrImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 260)
+                        .cornerRadius(12)
+                    Text("扫二维码，添加作者微信")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+            }
             Button {
                 UIPasteboard.general.string = "HYJ-9-25"
                 copiedWechat = true
