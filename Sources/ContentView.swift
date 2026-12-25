@@ -1,24 +1,19 @@
 import SwiftUI
 import UIKit
 import AVFoundation
-import PhotosUI
 
 @MainActor
 struct ContentView: View {
-    @StateObject private var model = ReminderModel()
+    @ObservedObject var model: ReminderModel
+    @Binding var backgroundImage: UIImage?
     @StateObject private var announcer = SpeechAnnouncer()
-    @StateObject private var recorder = VoiceRecorder()
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
     @AppStorage("speech.autoSpeak") private var autoSpeak = true
     @AppStorage("speech.voiceIdentifier") private var voiceIdentifier = ""
     @AppStorage("speech.rate") private var speechRate = 0.48
-    @AppStorage("recording.useForNotification") private var useRecordingForNotification = false
     @AppStorage("recording.playFirst") private var playRecordingFirst = false
     @State private var wasBackground = false
     @State private var hasSpokenThisLaunch = false
-    @State private var pickerItem: PhotosPickerItem? = nil
-    @State private var backgroundImage: UIImage? = nil
 
     var body: some View {
         NavigationStack {
@@ -42,10 +37,9 @@ struct ContentView: View {
                             clothingCard
                         }
                     }
-                    reminderCard
+                    speakButton
                     forecastCard
-                    settingsCard
-                    Text("天气由 Open-Meteo 提供 · 默认跟随实时位置，定位失败显示怀来\n日期和提醒均使用北京时间。提醒采用最近一次获取的预报，打开 App 可更新未来 7 天排期。")
+                    Text("天气由 Open-Meteo 提供 · 默认跟随实时位置，定位失败显示怀来\n日期和提醒均使用北京时间。提醒、播报和背景在底部「设置」里调整。")
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.5))
                         .lineSpacing(5)
@@ -60,7 +54,6 @@ struct ContentView: View {
         }
         .tint(.cyan)
         .task {
-            backgroundImage = BackgroundStore.load()
             await model.activate()
             // 断网只有缓存时 fetchedAt 不变，这里兜底播报一次（点通知打开也走这条）
             if autoSpeak, !hasSpokenThisLaunch, model.weather != nil {
@@ -86,17 +79,6 @@ struct ContentView: View {
             guard autoSpeak, !hasSpokenThisLaunch, model.weather != nil else { return }
             hasSpokenThisLaunch = true
             speakWeather()
-        }
-        .onChange(of: pickerItem) { item in
-            guard let item = item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    BackgroundStore.save(image)
-                    backgroundImage = image
-                }
-                pickerItem = nil
-            }
         }
     }
 
@@ -229,42 +211,6 @@ struct ContentView: View {
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
     }
 
-    private var reminderCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Toggle(isOn: $model.reminderEnabled) {
-                Label("每日定时提醒", systemImage: "bell.badge")
-                    .font(.headline)
-            }
-            .tint(.cyan)
-
-            DatePicker(
-                "提醒时间",
-                selection: Binding(
-                    get: { model.reminderTime },
-                    set: { model.setReminderTime($0) }
-                ),
-                displayedComponents: .hourAndMinute
-            )
-            .disabled(!model.reminderEnabled)
-
-            Text(model.notificationMessage)
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.65))
-                .fixedSize(horizontal: false, vertical: true)
-
-            if model.notificationsDenied {
-                Button("前往系统设置开启通知") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        openURL(url)
-                    }
-                }
-                .font(.subheadline.weight(.medium))
-            }
-        }
-        .padding(22)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
-    }
-
     private var forecastCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("未来七天天气预报\(model.weather.map { " · \($0.placeName)" } ?? "")", systemImage: "calendar")
@@ -324,62 +270,6 @@ struct ContentView: View {
         .padding(.vertical, 4)
     }
 
-    private var settingsCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Label("播报与背景", systemImage: "slider.horizontal.3")
-                .font(.headline)
-                .foregroundStyle(.cyan)
-
-            Toggle(isOn: $model.useLiveLocation) {
-                Label("使用实时位置天气", systemImage: "location.fill")
-                    .font(.subheadline)
-            }
-            .tint(.cyan)
-            Text("开着时显示你所在县/市的天气（如在涿鹿县就显示涿鹿县）；关掉或定位失败则显示怀来。")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.55))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Toggle(isOn: $autoSpeak) {
-                Label("打开 App 自动语音播报", systemImage: "speaker.wave.2")
-                    .font(.subheadline)
-            }
-            .tint(.cyan)
-
-            Button {
-                speakWeather()
-            } label: {
-                Label("播报今日天气", systemImage: "play.circle")
-                    .font(.subheadline.weight(.medium))
-            }
-            .disabled(model.weather == nil)
-
-            Divider().overlay(.white.opacity(0.1))
-            voiceSettings
-            Divider().overlay(.white.opacity(0.1))
-            recordingSettings
-            Divider().overlay(.white.opacity(0.1))
-
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Label("更换背景图片", systemImage: "photo.on.rectangle")
-                    .font(.subheadline.weight(.medium))
-            }
-
-            if backgroundImage != nil {
-                Button(role: .destructive) {
-                    BackgroundStore.clear()
-                    backgroundImage = nil
-                } label: {
-                    Label("恢复默认背景", systemImage: "arrow.uturn.backward")
-                        .font(.subheadline.weight(.medium))
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(22)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
-    }
-
     private var clothingCard: some View {
         Group {
             if let weather = model.weather,
@@ -404,100 +294,19 @@ struct ContentView: View {
         }
     }
 
-    private var chineseVoices: [AVSpeechSynthesisVoice] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix("zh") }
-            .sorted { $0.name < $1.name }
+    private var speakButton: some View {
+        Button {
+            speakWeather()
+        } label: {
+            Label("播报今日天气", systemImage: "play.circle.fill")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 18))
+        }
+        .disabled(model.weather == nil)
     }
 
-    private var voiceSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("播报声音", systemImage: "person.wave.2")
-                .font(.subheadline.weight(.semibold))
-            Picker("声音", selection: $voiceIdentifier) {
-                Text("系统默认中文").tag("")
-                ForEach(chineseVoices, id: \.identifier) { voice in
-                    Text("\(voice.name)（\(voice.language)）").tag(voice.identifier)
-                }
-            }
-            .pickerStyle(.menu)
-            HStack {
-                Text("语速").font(.subheadline)
-                Slider(value: $speechRate, in: 0.35...0.65)
-                Text(String(format: "%.2f", speechRate))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.6))
-            }
-            Button {
-                announcer.speak("你好，我是黄黄每日天气提醒，今天天气不错。",
-                                voiceIdentifier: voiceIdentifier, rate: Float(speechRate))
-            } label: {
-                Label("试听声音", systemImage: "play.circle")
-                    .font(.subheadline.weight(.medium))
-            }
-            Text("想要更多声音：在 iPhone 设置 → 辅助功能 → 朗读内容 → 声音 里下载中文声音（如晓晓等增强版），下载后会自动出现在上面的列表里。")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.55))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var recordingSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("我的录音", systemImage: "mic.circle")
-                .font(.subheadline.weight(.semibold))
-            Text("录一段自己的声音（最长 30 秒），可以当每日提醒的通知铃声，比如录一句「黄英杰起床看天气了」。")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.55))
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 16) {
-                Button {
-                    if recorder.isRecording {
-                        recorder.stopRecording()
-                        model.reschedule()
-                    } else {
-                        recorder.startRecording()
-                    }
-                } label: {
-                    Label(recorder.isRecording ? "停止（\(recorder.secondsLeft)秒）" : "开始录音",
-                          systemImage: recorder.isRecording ? "stop.circle.fill" : "record.circle")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(recorder.isRecording ? .red : .cyan)
-                }
-                if recorder.hasRecording && !recorder.isRecording {
-                    Button {
-                        recorder.play()
-                    } label: {
-                        Label("试听", systemImage: "play.circle")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    Button(role: .destructive) {
-                        recorder.deleteRecording()
-                        model.reschedule()
-                    } label: {
-                        Label("删除", systemImage: "trash")
-                            .font(.subheadline.weight(.medium))
-                    }
-                }
-            }
-            if let message = recorder.message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            Toggle(isOn: $useRecordingForNotification) {
-                Text("提醒用我的录音当铃声").font(.subheadline)
-            }
-            .tint(.cyan)
-            .disabled(!recorder.hasRecording)
-            .onChange(of: useRecordingForNotification) { _ in model.reschedule() }
-            Toggle(isOn: $playRecordingFirst) {
-                Text("播报前先放我的录音").font(.subheadline)
-            }
-            .tint(.cyan)
-            .disabled(!recorder.hasRecording)
-        }
-    }
 }
 
 // MARK: - 语音播报

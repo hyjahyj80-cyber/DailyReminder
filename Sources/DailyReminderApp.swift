@@ -1,9 +1,13 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 
 @main
 struct DailyReminderApp: App {
     private let notificationDelegate = NotificationDelegate()
+    @StateObject private var model = ReminderModel()
+    @StateObject private var updateChecker = UpdateChecker()
+    @State private var backgroundImage: UIImage? = BackgroundStore.load()
 
     init() {
         UNUserNotificationCenter.current().delegate = notificationDelegate
@@ -12,15 +16,23 @@ struct DailyReminderApp: App {
     var body: some Scene {
         WindowGroup {
             TabView {
-                ContentView()
+                ContentView(model: model, backgroundImage: $backgroundImage)
                     .tabItem { Label("天气", systemImage: "cloud.sun.fill") }
                 SocialRootView()
                     .tabItem { Label("社交", systemImage: "message.fill") }
+                SettingsView(model: model, updateChecker: updateChecker,
+                             backgroundImage: $backgroundImage)
+                    .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                    .badge(updateChecker.hasUpdate ? 1 : 0)
             }
                 .preferredColorScheme(.dark)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
                 .environment(\.calendar, WeatherDates.calendar)
                 .environment(\.timeZone, WeatherDates.timeZone)
+                .task {
+                    // 启动时自动检查一次更新，有新版在「设置」tab 显示红点
+                    await updateChecker.check()
+                }
         }
     }
 }
