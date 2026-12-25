@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.0"
-    CURRENT_PROJECT_VERSION: "5"
+    CURRENT_PROJECT_VERSION: "6"
 packages:
   WebRTC:
     url: https://github.com/webrtc-sdk/Specs.git
@@ -19,6 +19,7 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      - path: Resources
     dependencies:
       - package: WebRTC
         product: WebRTC
@@ -33,6 +34,7 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: 黄黄每日天气提醒
+        CFBundleIconName: AppIcon
         CFBundleDevelopmentRegion: zh-Hans
         NSMicrophoneUsageDescription: 录制提醒声音、发语音消息和语音视频通话需要麦克风。
         NSCameraUsageDescription: 视频通话需要摄像头。

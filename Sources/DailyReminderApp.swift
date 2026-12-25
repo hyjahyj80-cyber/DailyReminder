@@ -165,6 +165,26 @@ final class ReminderModel: ObservableObject {
         }
     }
 
+    // 把包内图标复制到临时目录再做附件（系统会接管附件文件，不能直接用包内路径）
+    private static func iconAttachment(index: Int) -> UNNotificationAttachment? {
+        guard let source = Bundle.main.url(
+            forResource: "IconNotification", withExtension: "png"
+        ) ?? Bundle.main.url(
+            forResource: "IconNotification", withExtension: "png",
+            subdirectory: "Resources"
+        ) else { return nil }
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("icon-notification-\(index).png")
+        try? FileManager.default.removeItem(at: destination)
+        do {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return try UNNotificationAttachment(
+                identifier: "app-icon-\(index)", url: destination, options: nil)
+        } catch {
+            return nil
+        }
+    }
+
     private func rebuildNotifications(
         enabled: Bool, hour: Int, minute: Int, snapshot: WeatherSnapshot?
     ) async {
@@ -229,6 +249,10 @@ final class ReminderModel: ObservableObject {
                     named: UNNotificationSoundName(RecordingStore.fileName))
             } else {
                 content.sound = .default
+            }
+            // 通知附件图（App 图标）；附件失败不影响通知本身
+            if let attachment = Self.iconAttachment(index: index) {
+                content.attachments = [attachment]
             }
             var components = WeatherDates.calendar.dateComponents(
                 [.year, .month, .day, .hour, .minute, .second], from: date
