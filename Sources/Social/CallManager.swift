@@ -222,9 +222,9 @@ final class CallManager: NSObject, ObservableObject {
 
         let audioSession = RTCAudioSession.sharedInstance()
         audioSession.lockForConfiguration()
-        try? audioSession.setCategory(AVAudioSession.Category.playAndRecord.rawValue,
+        try? audioSession.setCategory(.playAndRecord,
                                       with: [.defaultToSpeaker, .allowBluetooth])
-        try? audioSession.setMode(AVAudioSession.Mode.voiceChat.rawValue)
+        try? audioSession.setMode(.voiceChat)
         try? audioSession.setActive(true)
         audioSession.unlockForConfiguration()
     }

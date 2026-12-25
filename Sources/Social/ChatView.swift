@@ -9,10 +9,16 @@ struct ChatView: View {
     @State private var profilesById: [String: Profile] = [:]
     @State private var input = ""
     @State private var error: String?
-    @StateObject private var recorder = VoiceRecorder()
+    @StateObject private var recorder = SocialVoiceRecorder()
     @State private var playingId: String?
     private var player = AudioPlayerBox()
     private var me: String { SocialSession.shared.userId ?? "" }
+
+    init(conversation: Conversation, title: String, peerName: String) {
+        self.conversation = conversation
+        self.title = title
+        self.peerName = peerName
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -136,7 +142,7 @@ struct ChatView: View {
             }
             error = nil
         } catch {
-            error = error.localizedDescription
+            self.error = error.localizedDescription
         }
     }
 
@@ -161,7 +167,7 @@ struct ChatView: View {
 }
 
 @MainActor
-final class VoiceRecorder: ObservableObject {
+final class SocialVoiceRecorder: ObservableObject {
     @Published var isRecording = false
     @Published var elapsed: Double = 0
     private var recorder: AVAudioRecorder?
