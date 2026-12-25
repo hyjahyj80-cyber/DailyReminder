@@ -80,6 +80,7 @@ struct SettingsView: View {
     @AppStorage("recording.useForNotification") private var useRecordingForNotification = false
     @AppStorage("recording.playFirst") private var playRecordingFirst = false
     @State private var pickerItem: PhotosPickerItem? = nil
+    @State private var copiedWechat = false
 
     var body: some View {
         NavigationStack {
@@ -316,6 +317,21 @@ struct SettingsView: View {
                 }
             }
             .disabled(updateChecker.isChecking)
+
+            HStack {
+                Label("作者微信", systemImage: "message.fill")
+                Spacer()
+                Text("HYJ-9-25")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Button {
+                UIPasteboard.general.string = "HYJ-9-25"
+                copiedWechat = true
+            } label: {
+                Label(copiedWechat ? "已复制，去微信添加" : "复制作者微信号",
+                      systemImage: copiedWechat ? "checkmark.circle.fill" : "doc.on.doc")
+            }
         } header: {
             Text("软件更新")
         } footer: {
