@@ -26,6 +26,9 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Stamp build number for update check
+        run: sed -i '' "s/static let currentBuild = [0-9]*/static let currentBuild = ${{ github.run_number }}/" Sources/SettingsView.swift
+
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
