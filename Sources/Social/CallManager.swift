@@ -437,37 +437,38 @@ struct RTCVideoView: UIViewRepresentable {
     let track: RTCVideoTrack
     var mirror: Bool = false
 
-    // 用 RTCEAGLVideoView 不用 RTCMTLVideoView：Metal 渲染器在自签包里
-    // 可能缺 metallib，点视频直接闪退；EAGL 兼容性稳。
+    // WebRTC 125 里没有 EAGL 版视频视图（链接错误），用 RTCMTLVideoView；
+    // Coordinator 管 renderer 的 add/remove，dismantle 时 detach 防闪退。
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> RTCEAGLVideoView {
-        let view = RTCEAGLVideoView(frame: .zero)
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView(frame: .zero)
+        view.videoContentMode = .scaleAspectFill
         if mirror { view.transform = CGAffineTransform(scaleX: -1, y: 1) }
         context.coordinator.attach(track: track, to: view)
         return view
     }
 
-    func updateUIView(_ uiView: RTCEAGLVideoView, context: Context) {
+    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
         if mirror { uiView.transform = CGAffineTransform(scaleX: -1, y: 1) }
         context.coordinator.attach(track: track, to: uiView)
     }
 
-    static func dismantleUIView(_ uiView: RTCEAGLVideoView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
         coordinator.detach(from: uiView)
     }
 
     final class Coordinator {
         private var currentTrack: RTCVideoTrack?
 
-        func attach(track: RTCVideoTrack, to view: RTCEAGLVideoView) {
+        func attach(track: RTCVideoTrack, to view: RTCMTLVideoView) {
             guard currentTrack !== track else { return }
             currentTrack?.remove(view)
             currentTrack = track
             track.add(view)
         }
 
-        func detach(from view: RTCEAGLVideoView) {
+        func detach(from view: RTCMTLVideoView) {
             currentTrack?.remove(view)
             currentTrack = nil
         }
