@@ -30,11 +30,23 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        MARKETING_VERSION: "2.1"
+        CURRENT_PROJECT_VERSION: "7"
     info:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: 黄黄每日天气提醒
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleIconName: AppIcon
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconName: AppIcon
+            CFBundleIconFiles:
+              - AppIcon20x20
+              - AppIcon29x29
+              - AppIcon40x40
+              - AppIcon60x60
         CFBundleDevelopmentRegion: zh-Hans
         NSMicrophoneUsageDescription: 录制提醒声音、发语音消息和语音视频通话需要麦克风。
         NSCameraUsageDescription: 视频通话需要摄像头。
