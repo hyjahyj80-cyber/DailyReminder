@@ -355,6 +355,21 @@ enum SocialAPI {
         return try JSONDecoder().decode([ChatMessage].self, from: data)
     }
 
+    /// 别人发的最新一条消息（消息提醒建水位用）。
+    /// RLS 已限制只能读自己参与的会话，不用再带会话 id 列表。
+    static func latestIncomingMessage() async throws -> ChatMessage? {
+        guard let me = await SocialSession.shared.userId else { return nil }
+        let data = try await request(path: "/rest/v1/messages?sender=neq.\(me)&select=*&order=created_at.desc&limit=1")
+        return try JSONDecoder().decode([ChatMessage].self, from: data).first
+    }
+
+    /// 水位之后别人发的新消息（消息提醒轮询用，since 为 UTC ...Z 格式）。
+    static func newIncomingMessages(since: String) async throws -> [ChatMessage] {
+        guard let me = await SocialSession.shared.userId else { return [] }
+        let data = try await request(path: "/rest/v1/messages?sender=neq.\(me)&created_at=gt.\(since)&select=*&order=created_at.asc&limit=50")
+        return try JSONDecoder().decode([ChatMessage].self, from: data)
+    }
+
     static func sendText(conversationId: String, body: String) async throws {
         guard let me = await SocialSession.shared.userId else { return }
         _ = try await request(path: "/rest/v1/messages", method: "POST",

@@ -91,6 +91,15 @@ struct ChatView: View {
                 }
             }
         }
+        .onAppear {
+            // 正在看这个聊天：新消息不弹提醒（切 tab/返回会走 onDisappear）
+            MessageNotifier.shared.activeConversationId = conversation.id
+        }
+        .onDisappear {
+            if MessageNotifier.shared.activeConversationId == conversation.id {
+                MessageNotifier.shared.activeConversationId = nil
+            }
+        }
         .task {
             while !Task.isCancelled {
                 await load()

@@ -29,6 +29,7 @@ final class CallManager: NSObject, ObservableObject {
     private let launchDate = Date()
     private var pendingRemoteCandidates: [RTCIceCandidate] = []
     private var hasRemoteDescription = false
+    private var incomingTimeoutTask: Task<Void, Never>?
 
     // MARK: 发起通话
     func startCall(conversationId: String, peerName: String, video: Bool) {
@@ -81,12 +82,24 @@ final class CallManager: NSObject, ObservableObject {
             statusText = isVideo ? "视频来电" : "语音来电"
             processedSignalIds = []
             lastSignalTime = nil
+            // 来电提醒：横幅通知 + 铃声循环 + 震动，接听/挂断/超时停止
+            MessageNotifier.shared.postCallNotification(peerName: peerName, isVideo: isVideo, ringId: ring.id)
+            CallRinger.shared.start()
+            incomingTimeoutTask?.cancel()
+            incomingTimeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 45_000_000_000)
+                guard !Task.isCancelled, let self, self.state == .incoming else { return }
+                self.statusText = "无人接听"
+                self.endCall(sendSignal: true)
+            }
             return
         }
     }
 
     func acceptCall() {
         guard state == .incoming else { return }
+        CallRinger.shared.stop()
+        incomingTimeoutTask?.cancel(); incomingTimeoutTask = nil
         state = .connecting
         statusText = "接通中…"
         Task {
@@ -97,6 +110,8 @@ final class CallManager: NSObject, ObservableObject {
     }
 
     func endCall(sendSignal: Bool) {
+        CallRinger.shared.stop()
+        incomingTimeoutTask?.cancel(); incomingTimeoutTask = nil
         if sendSignal && state != .idle && !conversationId.isEmpty {
             let conv = conversationId
             Task { try? await SocialAPI.sendSignal(conversationId: conv, kind: "end", payload: "{}") }

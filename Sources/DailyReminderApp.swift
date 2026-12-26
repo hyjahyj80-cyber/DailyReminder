@@ -8,6 +8,7 @@ struct DailyReminderApp: App {
     @StateObject private var model = ReminderModel()
     @StateObject private var updateChecker = UpdateChecker()
     @State private var backgroundImage: UIImage? = BackgroundStore.load()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         UNUserNotificationCenter.current().delegate = notificationDelegate
@@ -30,8 +31,13 @@ struct DailyReminderApp: App {
                 .environment(\.calendar, WeatherDates.calendar)
                 .environment(\.timeZone, WeatherDates.timeZone)
                 .task {
+                    // 消息提醒轮询（不在聊天页时横幅+提示音，来电铃声在 CallManager）
+                    MessageNotifier.shared.start()
                     // 启动时自动检查一次更新，有新版在「设置」tab 显示红点
                     await updateChecker.check()
+                }
+                .onChange(of: scenePhase) { phase in
+                    MessageNotifier.shared.isAppActive = phase == .active
                 }
         }
     }
@@ -43,7 +49,15 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound])
+        // 社交消息/来电通知前台不带系统声音：提示音和铃声由
+        // MessageNotifier / CallRinger 自己播，避免双响。
+        // App 在后台时不走这里，通知自带的 .default 声音照常响。
+        let id = notification.request.identifier
+        if id.hasPrefix("social-msg-") || id.hasPrefix("social-call-") {
+            completionHandler([.banner, .list])
+        } else {
+            completionHandler([.banner, .list, .sound])
+        }
     }
 }
 
