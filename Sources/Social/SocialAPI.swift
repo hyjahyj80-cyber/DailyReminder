@@ -100,6 +100,11 @@ final class SocialSession: ObservableObject {
         defaults.set(nickname, forKey: "social.nickname")
     }
 
+    func updateUserId(_ id: String) {
+        userId = id
+        defaults.set(id, forKey: "social.userId")
+    }
+
     func logout() {
         token = nil; refreshToken = nil; userId = nil
         defaults.removeObject(forKey: "social.token")
@@ -236,6 +241,23 @@ enum SocialAPI {
         }
     }
 
+    /// 向服务端确认当前 token 对应的 uid，并校准本地存的 userId。
+    /// 本地 userId 可能与 token 里的 uid 不一致（如旧版本残留），RLS 会按
+    /// auth.uid() 校验 created_by/requester，不一致就 403。校准失败抛错提示重新登录。
+    static func fetchCurrentUserId() async throws -> String {
+        let data: Data
+        do {
+            data = try await request(path: "/auth/v1/user")
+        } catch {
+            throw SocialError.message("登录状态失效，请重新登录")
+        }
+        guard let user = try? JSONDecoder().decode(AuthUser.self, from: data), !user.id.isEmpty else {
+            throw SocialError.message("登录状态失效，请重新登录")
+        }
+        await SocialSession.shared.updateUserId(user.id)
+        return user.id
+    }
+
     // MARK: Profiles / friends
     static func profile(id: String) async throws -> Profile? {
         let data = try await request(path: "/rest/v1/profiles?id=eq.\(id)&select=*")
@@ -261,7 +283,7 @@ enum SocialAPI {
     }
 
     static func sendFriendRequest(to otherId: String) async throws {
-        guard let me = await SocialSession.shared.userId else { return }
+        let me = try await fetchCurrentUserId()
         _ = try await request(path: "/rest/v1/friendships", method: "POST",
                               body: jsonBody(["requester": me, "addressee": otherId, "status": "pending"]))
     }
@@ -287,20 +309,24 @@ enum SocialAPI {
     }
 
     static func createConversation(type: String, title: String, memberIds: [String]) async throws -> Conversation {
-        guard let me = await SocialSession.shared.userId else { throw SocialError.message("未登录") }
+        let staleMe = await SocialSession.shared.userId
+        let me = try await fetchCurrentUserId()
         let data = try await request(path: "/rest/v1/conversations", method: "POST",
                                      body: jsonBody(["type": type, "title": title, "created_by": me]))
         guard let conv = try JSONDecoder().decode([Conversation].self, from: data).first else {
             throw SocialError.message("建会话失败")
         }
-        let rows: [[String: Any]] = memberIds.map { ["conversation_id": conv.id, "user_id": $0] }
+        // 成员名单里若带了校准前的旧 id，换成校准后的；并确保自己在名单里。
+        var members = memberIds.map { $0 == staleMe ? me : $0 }
+        if !members.contains(me) { members.append(me) }
+        let rows: [[String: Any]] = members.map { ["conversation_id": conv.id, "user_id": $0] }
         let rowsData = (try? JSONSerialization.data(withJSONObject: rows)) ?? Data()
         _ = try await request(path: "/rest/v1/conversation_members", method: "POST", body: rowsData)
         return conv
     }
 
     static func directConversation(with otherId: String) async throws -> Conversation {
-        guard let me = await SocialSession.shared.userId else { throw SocialError.message("未登录") }
+        let me = try await fetchCurrentUserId()
         let (convs, members) = try await myConversations()
         for conv in convs where conv.type == "direct" {
             let ids = Set(members.filter { $0.conversation_id == conv.id }.map { $0.user_id })
