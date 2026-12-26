@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import CoreMedia
 import WebRTC
 
 enum CallState: Equatable {
@@ -101,6 +102,11 @@ final class CallManager: NSObject, ObservableObject {
             Task { try? await SocialAPI.sendSignal(conversationId: conv, kind: "end", payload: "{}") }
         }
         pollTask?.cancel(); pollTask = nil
+        let audioSession = RTCAudioSession.sharedInstance()
+        audioSession.lockForConfiguration()
+        audioSession.isAudioEnabled = false
+        try? audioSession.setActive(false, with: .notifyOthersOnDeactivation)
+        audioSession.unlockForConfiguration()
         capturer?.stopCapture()
         capturer = nil
         peerConnection?.close()
@@ -212,20 +218,41 @@ final class CallManager: NSObject, ObservableObject {
             pc.add(videoTrack, streamIds: ["stream0"])
             let capturer = RTCCameraVideoCapturer(delegate: videoSource)
             self.capturer = capturer
-            if let device = RTCCameraVideoCapturer.captureDevices()
-                .first(where: { $0.position == .front }) ?? RTCCameraVideoCapturer.captureDevices().first,
-               let format = RTCCameraVideoCapturer.supportedFormats(for: device).last {
-                let fps = format.videoSupportedFrameRateRanges.first?.maxFrameRate ?? 30
-                capturer.startCapture(with: device, format: format, fps: Int(fps)) { _ in }
+            // 没摄像头权限就别启动采集（真机上会崩/黑屏），只发音频
+            if AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+               let device = RTCCameraVideoCapturer.captureDevices()
+                .first(where: { $0.position == .front }) ?? RTCCameraVideoCapturer.captureDevices().first {
+                // 选最接近 1280x720 的格式；.last 是最高分辨率（4K），
+                // 帧率/编码压力大，真机上容易直接闪退
+                let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
+                let format = formats.min(by: {
+                    let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+                    return abs(Int(a.width) - 1280) < abs(Int(b.width) - 1280)
+                }) ?? formats.first
+                if let format {
+                    let maxFps = format.videoSupportedFrameRateRanges.first?.maxFrameRate ?? 30
+                    let fps = Int(min(maxFps, 30))
+                    capturer.startCapture(with: device, format: format, fps: max(fps, 1)) { _ in }
+                }
             }
         }
 
+        // 手动音频：不打开 useManualAudio/isAudioEnabled，WebRTC 的音频单元
+        // 可能不启动，表现为接通了但听不到也说不了。
+        // category/mode/options 必须一次设置，分开 setMode 会把配置冲掉/报错被吞。
         let audioSession = RTCAudioSession.sharedInstance()
+        audioSession.useManualAudio = true
         audioSession.lockForConfiguration()
-        try? audioSession.setCategory(.playAndRecord,
-                                      with: [.defaultToSpeaker, .allowBluetooth])
-        try? audioSession.setMode(.voiceChat)
-        try? audioSession.setActive(true)
+        do {
+            try audioSession.setCategory(.playAndRecord, mode: .voiceChat,
+                                         options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+            try audioSession.setActive(true)
+            try audioSession.overrideOutputAudioPort(.speaker)
+        } catch {
+            statusText = "音频启动失败：\(error.localizedDescription)"
+        }
+        audioSession.isAudioEnabled = true
         audioSession.unlockForConfiguration()
     }
 
@@ -395,17 +422,39 @@ struct RTCVideoView: UIViewRepresentable {
     let track: RTCVideoTrack
     var mirror: Bool = false
 
-    func makeUIView(context: Context) -> RTCMTLVideoView {
-        let view = RTCMTLVideoView(frame: .zero)
-        view.videoContentMode = .scaleAspectFill
+    // 用 RTCEAGLVideoView 不用 RTCMTLVideoView：Metal 渲染器在自签包里
+    // 可能缺 metallib，点视频直接闪退；EAGL 兼容性稳。
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> RTCEAGLVideoView {
+        let view = RTCEAGLVideoView(frame: .zero)
         if mirror { view.transform = CGAffineTransform(scaleX: -1, y: 1) }
-        track.add(view)
+        context.coordinator.attach(track: track, to: view)
         return view
     }
 
-    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {}
+    func updateUIView(_ uiView: RTCEAGLVideoView, context: Context) {
+        if mirror { uiView.transform = CGAffineTransform(scaleX: -1, y: 1) }
+        context.coordinator.attach(track: track, to: uiView)
+    }
 
-    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: ()) {
-        // track 随通话结束释放，渲染器由 WebRTC 管理
+    static func dismantleUIView(_ uiView: RTCEAGLVideoView, coordinator: Coordinator) {
+        coordinator.detach(from: uiView)
+    }
+
+    final class Coordinator {
+        private var currentTrack: RTCVideoTrack?
+
+        func attach(track: RTCVideoTrack, to view: RTCEAGLVideoView) {
+            guard currentTrack !== track else { return }
+            currentTrack?.remove(view)
+            currentTrack = track
+            track.add(view)
+        }
+
+        func detach(from view: RTCEAGLVideoView) {
+            currentTrack?.remove(view)
+            currentTrack = nil
+        }
     }
 }

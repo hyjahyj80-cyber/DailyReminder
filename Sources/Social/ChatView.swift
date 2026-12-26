@@ -45,24 +45,24 @@ struct ChatView: View {
             }
             Divider()
             HStack(spacing: 10) {
-                Button {
-                    // 按住录音，松开发送
-                } label: {
-                    Image(systemName: recorder.isRecording ? "stop.circle.fill" : "mic.circle.fill")
-                        .font(.system(size: 34))
-                        .foregroundStyle(recorder.isRecording ? .red : .blue)
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            if !recorder.isRecording { recorder.start() }
-                        }
-                        .onEnded { _ in
-                            if recorder.isRecording {
+                // 不要用 Button 包按住手势：Button 的按下会和 DragGesture 冲突，
+                // 真机上 onChanged/onEnded 经常不触发。用纯 Image + DragGesture。
+                Image(systemName: recorder.isRecording ? "stop.circle.fill" : "mic.circle.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(recorder.isRecording ? .red : .blue)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in
+                                if !recorder.isRecording && !recorder.isStarting {
+                                    recorder.start { msg in error = msg }
+                                }
+                            }
+                            .onEnded { _ in
                                 Task { await finishRecording() }
                             }
-                        }
-                )
+                    )
                 Text(recorder.isRecording ? "录音中 \(Int(recorder.elapsed))秒，松开发送" : "按住麦克风说话")
                     .font(.footnote).foregroundStyle(.secondary)
                 TextField("发消息", text: $input, axis: .vertical)
@@ -163,7 +163,10 @@ struct ChatView: View {
     }
 
     private func finishRecording() async {
-        guard let (url, duration) = recorder.stop() else { return }
+        guard let (url, duration) = recorder.stop() else {
+            if error == nil { error = "没录上，按住麦克风说话，松开发送" }
+            return
+        }
         guard duration >= 0.5 else { error = "太短了，按住多说一会儿"; return }
         do {
             try await SocialAPI.sendVoice(conversationId: conversation.id, fileURL: url, duration: duration)
@@ -175,24 +178,47 @@ struct ChatView: View {
 @MainActor
 final class SocialVoiceRecorder: ObservableObject {
     @Published var isRecording = false
+    @Published var isStarting = false
     @Published var elapsed: Double = 0
     private var recorder: AVAudioRecorder?
     private var fileURL: URL?
     private var startDate: Date?
     private var timer: Timer?
+    private var stopRequested = false
+    private var onError: ((String) -> Void)?
 
-    func start() {
+    func start(onError: @escaping (String) -> Void) {
+        guard !isRecording, !isStarting else { return }
+        self.onError = onError
+        stopRequested = false
         let session = AVAudioSession.sharedInstance()
-        session.requestRecordPermission { [weak self] granted in
-            guard granted else { return }
-            DispatchQueue.main.async { self?.begin() }
+        if session.recordPermission == .granted {
+            begin()   // 已授权同步开始，避免松手时还没开始录
+        } else {
+            isStarting = true
+            session.requestRecordPermission { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isStarting = false
+                    if granted {
+                        if !self.stopRequested { self.begin() }
+                    } else {
+                        self.onError?("没给麦克风权限，去设置里打开")
+                    }
+                }
+            }
         }
     }
 
     private func begin() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+        } catch {
+            onError?("录音启动失败：\(error.localizedDescription)")
+            return
+        }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("voice-\(UUID().uuidString).m4a")
         let settings: [String: Any] = [
@@ -201,28 +227,43 @@ final class SocialVoiceRecorder: ObservableObject {
             AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
         ]
-        guard let rec = try? AVAudioRecorder(url: url, settings: settings) else { return }
-        rec.record(forDuration: 60)
-        recorder = rec
-        fileURL = url
-        startDate = Date()
-        elapsed = 0
-        isRecording = true
-        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let start = self.startDate else { return }
-                self.elapsed = Date().timeIntervalSince(start)
+        do {
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.prepareToRecord()
+            guard rec.record(forDuration: 60) else {
+                onError?("录音启动失败，再试一次")
+                return
             }
+            recorder = rec
+            fileURL = url
+            startDate = Date()
+            elapsed = 0
+            isRecording = true
+            timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let start = self.startDate else { return }
+                    self.elapsed = Date().timeIntervalSince(start)
+                }
+            }
+        } catch {
+            onError?("录音启动失败：\(error.localizedDescription)")
         }
     }
 
     func stop() -> (URL, Double)? {
+        stopRequested = true
         timer?.invalidate(); timer = nil
         let duration = startDate.map { Date().timeIntervalSince($0) } ?? 0
         recorder?.stop()
         recorder = nil
         isRecording = false
+        isStarting = false
+        startDate = nil
         guard let fileURL else { return nil }
+        self.fileURL = nil
+        // 文件太小说明没录到声音
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
+        guard size > 1024 else { return nil }
         return (fileURL, duration)
     }
 }
