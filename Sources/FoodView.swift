@@ -32,8 +32,9 @@ struct FoodPlace: Identifiable {
 }
 
 enum FoodService {
-    /// 查 place 附近餐饮：MapKit 多关键词合并去重，不足 20 家再用 Overpass 补充，
-    /// 按距离从近到远排序。MapKit 全失败且 Overpass 也失败时抛错。
+    /// 查 place 附近 10 公里餐饮：MapKit 多关键词合并去重，再用 Overpass 补充，
+    /// 有多少家推荐多少家，不设上限。按距离从近到远排序。
+    /// MapKit 全失败且 Overpass 也失败时抛错。
     static func fetchNearby(place: WeatherPlace) async throws -> [FoodPlace] {
         var places: [FoodPlace] = []
         var mapKitFailed = false
@@ -42,13 +43,11 @@ enum FoodService {
         } catch {
             mapKitFailed = true
         }
-        if places.count < 20 {
-            if let extra = try? await fetchFromOverpass(place: place) {
-                let known = Set(places.map { $0.name })
-                places += extra.filter { !known.contains($0.name) }
-            } else if places.isEmpty && mapKitFailed {
-                throw FoodError.invalidResponse
-            }
+        if let extra = try? await fetchFromOverpass(place: place) {
+            let known = Set(places.map { $0.name })
+            places += extra.filter { !known.contains($0.name) }
+        } else if places.isEmpty && mapKitFailed {
+            throw FoodError.invalidResponse
         }
         return places.sorted { $0.distance < $1.distance }
     }
@@ -61,35 +60,20 @@ enum FoodService {
         var seen = Set<String>()
         var lastError: Error?
 
-        // 多个关键词各搜一遍合并，尽量凑够 20 家以上
+        // 6 个关键词各搜 10 公里一遍合并去重，有多少家收多少家，不设上限
         for keyword in ["餐厅", "饭店", "小吃", "面馆", "烧烤", "咖啡"] {
             do {
                 let items = try await searchMapKit(
-                    keyword: keyword, place: place, radiusMeters: 5000)
+                    keyword: keyword, place: place, radiusMeters: 10000)
                 for item in items {
                     guard let food = foodPlace(from: item, origin: origin),
-                          food.distance <= 6000,
+                          food.distance <= 10000,
                           !seen.contains(food.name) else { continue }
                     seen.insert(food.name)
                     merged.append(food)
                 }
             } catch {
                 lastError = error
-            }
-            if merged.count >= 30 { break }
-        }
-
-        // 附近太少（乡下常见）就放大到 10 公里再搜一遍餐厅
-        if merged.count < 10 {
-            if let items = try? await searchMapKit(
-                keyword: "餐厅", place: place, radiusMeters: 10000) {
-                for item in items {
-                    guard let food = foodPlace(from: item, origin: origin),
-                          food.distance <= 12000,
-                          !seen.contains(food.name) else { continue }
-                    seen.insert(food.name)
-                    merged.append(food)
-                }
             }
         }
 
@@ -171,7 +155,7 @@ enum FoodService {
 
     private static func fetchFromOverpass(place: WeatherPlace) async throws -> [FoodPlace] {
         let query = "[out:json];node[\"amenity\"~\"restaurant|fast_food|cafe\"]"
-            + "(around:5000,\(place.latitude),\(place.longitude));out body 50;"
+            + "(around:10000,\(place.latitude),\(place.longitude));out body;"
         guard let endpoint = URL(string: "https://overpass-api.de/api/interpreter") else {
             throw FoodError.invalidResponse
         }
@@ -399,7 +383,7 @@ struct FoodView: View {
             Text("附近美食")
                 .font(.system(size: 34, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
-            Label("\(model.placeName)周边",
+            Label("\(model.placeName)周边 10 公里",
                   systemImage: model.isFallback
                     ? "mappin.and.ellipse" : "location.fill")
                 .font(.subheadline)
