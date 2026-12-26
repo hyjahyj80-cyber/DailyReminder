@@ -458,12 +458,14 @@ enum SocialAPI {
 
     static func signals(conversationId: String, after: String?) async throws -> [CallSignal] {
         guard let me = await SocialSession.shared.userId else { return [] }
-        var path = "/rest/v1/call_signals?conversation_id=eq.\(conversationId)&sender=neq.\(me)&select=*&order=created_at.asc&limit=200"
+        var path = "/rest/v1/call_signals?conversation_id=eq.\(conversationId)&sender=neq.\(me)&select=*&order=created_at.asc&limit=500"
         if let after {
             // created_at 带 +00:00 时区，不编码的话 + 在 query 里会被解成空格，
             // 第二轮轮询起就查不到 answer/ICE，通话永远卡在接通中。
+            // 用 gte 不用 gt：与上一条同时间戳的信令不会被跳过，
+            // 重复拉到的靠 processedSignalIds 去重。
             let encoded = after.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? after
-            path += "&created_at=gt.\(encoded)"
+            path += "&created_at=gte.\(encoded)"
         }
         let data = try await request(path: path)
         return try JSONDecoder().decode([CallSignal].self, from: data)

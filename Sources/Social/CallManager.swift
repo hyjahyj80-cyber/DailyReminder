@@ -17,6 +17,26 @@ final class CallManager: NSObject, ObservableObject {
     @Published var statusText: String = ""
     @Published var localVideoTrack: RTCVideoTrack?
     @Published var remoteVideoTrack: RTCVideoTrack?
+    // 诊断行：ICE 状态 + 收到/发出信令计数，截图就能定位卡在哪一步
+    @Published var diagText: String = ""
+    private var iceStateText = "new"
+    private var receivedCounts: [String: Int] = [:]
+    private var iceSentCount = 0
+    private var iceAddedCount = 0
+
+    private func refreshDiag() {
+        let kinds = ["ring", "offer", "answer", "ice", "end"]
+            .map { "\($0)×\(receivedCounts[$0] ?? 0)" }.joined(separator: " ")
+        diagText = "ICE:\(iceStateText) 收[\(kinds)] 发ICE×\(iceSentCount) 加ICE×\(iceAddedCount)"
+    }
+
+    private func resetDiag() {
+        iceStateText = "new"
+        receivedCounts = [:]
+        iceSentCount = 0
+        iceAddedCount = 0
+        refreshDiag()
+    }
 
     private var conversationId: String = ""
     private var factory: RTCPeerConnectionFactory?
@@ -51,6 +71,7 @@ final class CallManager: NSObject, ObservableObject {
         processedSignalIds = []
         lastSignalTime = nil
         signalNotBefore = Date().addingTimeInterval(-2)
+        resetDiag()
         let generation = nextGeneration()
         Task {
             await requestPermissions(video: video)
@@ -99,6 +120,7 @@ final class CallManager: NSObject, ObservableObject {
             processedSignalIds = []
             lastSignalTime = nil
             signalNotBefore = date.addingTimeInterval(-2)
+            resetDiag()
             // 来电提醒：横幅通知 + 铃声循环 + 震动，接听/挂断/超时停止
             MessageNotifier.shared.postCallNotification(peerName: peerName, isVideo: isVideo, ringId: ring.id)
             CallRinger.shared.start()
@@ -170,12 +192,19 @@ final class CallManager: NSObject, ObservableObject {
 
     private func pollSignalsOnce() async {
         guard state != .idle, !conversationId.isEmpty else { return }
-        guard let signals = try? await SocialAPI.signals(conversationId: conversationId, after: lastSignalTime) else { return }
+        // 第一轮就带上 signalNotBefore 做服务端过滤。之前 after=nil 时按
+        // created_at 升序只拉最旧的 200 条，旧信令被本地过滤后又不推进
+        // lastSignalTime，每轮都拉同一批旧信令；会话历史信令超过 200 条后
+        // 新的 offer/answer/ICE 永远拉不到，通话卡在接通中。
+        let after = lastSignalTime ?? ISO8601DateFormatter().string(from: signalNotBefore)
+        guard let signals = try? await SocialAPI.signals(conversationId: conversationId, after: after) else { return }
         for signal in signals {
+            if let t = signal.created_at { lastSignalTime = t }
             if processedSignalIds.contains(signal.id) { continue }
             if let d = parseISODate(signal.created_at), d < signalNotBefore { continue }
             processedSignalIds.insert(signal.id)
-            if let t = signal.created_at { lastSignalTime = t }
+            receivedCounts[signal.kind, default: 0] += 1
+            refreshDiag()
             await handle(signal)
             if state == .idle { return }
         }
@@ -191,7 +220,8 @@ final class CallManager: NSObject, ObservableObject {
                 let remote = RTCSessionDescription(type: .offer, sdp: sdp)
                 try await setRemoteAsync(pc, remote)
                 hasRemoteDescription = true
-                for c in pendingRemoteCandidates { pc.add(c) { _ in } }
+                for c in pendingRemoteCandidates { pc.add(c) { _ in }; iceAddedCount += 1 }
+                refreshDiag()
                 pendingRemoteCandidates = []
                 let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
                 let answer = try await answerAsync(pc, constraints)
@@ -209,7 +239,8 @@ final class CallManager: NSObject, ObservableObject {
                 statusText = "接通中…"
                 try await setRemoteAsync(pc, RTCSessionDescription(type: .answer, sdp: sdp))
                 hasRemoteDescription = true
-                for c in pendingRemoteCandidates { pc.add(c) { _ in } }
+                for c in pendingRemoteCandidates { pc.add(c) { _ in }; iceAddedCount += 1 }
+                refreshDiag()
                 pendingRemoteCandidates = []
             } catch {
                 statusText = "接通失败：\(error.localizedDescription)"
@@ -222,6 +253,8 @@ final class CallManager: NSObject, ObservableObject {
             let candidate = RTCIceCandidate(sdp: sdp, sdpMLineIndex: index, sdpMid: mid)
             if hasRemoteDescription {
                 pc.add(candidate) { _ in }
+                iceAddedCount += 1
+                refreshDiag()
             } else {
                 pendingRemoteCandidates.append(candidate)
             }
@@ -379,6 +412,10 @@ extension CallManager: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         Task { @MainActor in
             let manager = CallManager.shared
+            manager.iceStateText = ["new", "checking", "connected", "completed",
+                                    "failed", "disconnected", "closed"][min(newState.rawValue, 6)]
+            manager.refreshDiag()
+            guard manager.state != .idle else { return }
             switch newState {
             case .connected, .completed:
                 manager.state = .inCall
@@ -409,6 +446,8 @@ extension CallManager: RTCPeerConnectionDelegate {
             let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
             let text = String(data: data, encoding: .utf8) ?? "{}"
             try? await SocialAPI.sendSignal(conversationId: manager.conversationId, kind: "ice", payload: text)
+            manager.iceSentCount += 1
+            manager.refreshDiag()
         }
     }
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
@@ -439,6 +478,13 @@ struct CallView: View {
                     Text(call.peerName).font(.title2).foregroundStyle(.white)
                 }
                 Text(call.statusText).foregroundStyle(.white.opacity(0.8))
+                if !call.diagText.isEmpty {
+                    Text(call.diagText)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                }
                 Spacer()
                 HStack(spacing: 50) {
                     if call.state == .incoming {
