@@ -55,6 +55,18 @@ struct CallSignal: Codable, Identifiable {
     var created_at: String?
 }
 
+/// 生活页条目：待办 / 买菜 / 快递取件码。
+/// owner_id 为 nil 表示未登录时存在本机的条目（UserDefaults）。
+struct LifeItem: Codable, Identifiable, Hashable {
+    var id: String
+    var owner_id: String?
+    var kind: String
+    var title: String
+    var detail: String?
+    var done: Bool
+    var created_at: String?
+}
+
 struct AuthResponse: Codable {
     var access_token: String?
     var refresh_token: String?
@@ -208,6 +220,9 @@ enum SocialAPI {
         if text.contains("Invalid login credentials") { return "手机号或密码不对" }
         if text.contains("Password should be") { return "密码至少 6 位" }
         if text.contains("duplicate key") { return "已经存在，不要重复添加" }
+        if text.contains("life_items") || text.contains("PGRST205") {
+            return "生活页后台还没建好，请先在 Supabase 后台运行「生活页.sql」再刷新"
+        }
         if code == 401 { return "登录过期，请重新登录" }
         return "出错了（\(code)）：\(String(text.prefix(120)))"
     }
@@ -475,6 +490,35 @@ enum SocialAPI {
         guard let me = await SocialSession.shared.userId else { return [] }
         let data = try await request(path: "/rest/v1/call_signals?kind=eq.ring&sender=neq.\(me)&select=*&order=created_at.desc&limit=5")
         return try JSONDecoder().decode([CallSignal].self, from: data)
+    }
+
+    // MARK: 生活页（待办 / 买菜 / 快递取件码，好友共享）
+    // RLS 已限制只能读自己和好友（accepted）的条目，不用再带 owner 列表。
+    static func lifeItems() async throws -> [LifeItem] {
+        let data = try await request(
+            path: "/rest/v1/life_items?select=*&order=created_at.desc&limit=500")
+        return try JSONDecoder().decode([LifeItem].self, from: data)
+    }
+
+    static func addLifeItem(kind: String, title: String, detail: String) async throws -> LifeItem {
+        let me = try await fetchCurrentUserId()
+        let data = try await request(path: "/rest/v1/life_items", method: "POST",
+                                     body: jsonBody(["owner_id": me, "kind": kind,
+                                                     "title": title, "detail": detail,
+                                                     "done": false]))
+        guard let item = try JSONDecoder().decode([LifeItem].self, from: data).first else {
+            throw SocialError.message("添加失败，请重试")
+        }
+        return item
+    }
+
+    static func setLifeItemDone(id: String, done: Bool) async throws {
+        _ = try await request(path: "/rest/v1/life_items?id=eq.\(id)", method: "PATCH",
+                              body: jsonBody(["done": done]))
+    }
+
+    static func deleteLifeItem(id: String) async throws {
+        _ = try await request(path: "/rest/v1/life_items?id=eq.\(id)", method: "DELETE")
     }
 }
 

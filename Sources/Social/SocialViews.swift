@@ -133,7 +133,7 @@ struct SocialLoginView: View {
             }
             .scrollContentBackground(.hidden)
             .background { AppBackgroundView() }
-            .navigationTitle("社交")
+            .navigationTitle("账号登录")
             .toolbarBackground(.hidden, for: .navigationBar)
         }
     }

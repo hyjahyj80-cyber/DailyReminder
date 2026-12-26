@@ -84,10 +84,18 @@ struct SettingsView: View {
     @AppStorage(HolidayNotifier.advanceDaysKey) private var holidayAdvanceDays = 0
     @State private var pickerItem: PhotosPickerItem? = nil
     @State private var copiedWechat = false
+    @ObservedObject private var session = SocialSession.shared
+    @State private var accountPhone = ""
+    @State private var accountPassword = ""
+    @State private var accountNickname = ""
+    @State private var accountIsRegister = false
+    @State private var accountBusy = false
+    @State private var accountError: String?
 
     var body: some View {
         NavigationStack {
             Form {
+                accountSection
                 reminderSection
                 holidaySection
                 speechSection
@@ -107,6 +115,87 @@ struct SettingsView: View {
                 pickerItem = nil
             }
         }
+    }
+
+    // MARK: 账户
+
+    private var accountSection: some View {
+        Section {
+            if session.isLoggedIn {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.circle.fill")
+                        .font(.title)
+                        .foregroundStyle(.cyan)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.nickname.isEmpty ? session.phone : session.nickname)
+                            .font(.headline)
+                        if !session.nickname.isEmpty {
+                            Text(session.phone)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Button(role: .destructive) {
+                    session.logout()
+                } label: {
+                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            } else {
+                TextField("手机号", text: $accountPhone)
+                    .keyboardType(.phonePad)
+                SecureField("密码（至少6位）", text: $accountPassword)
+                if accountIsRegister {
+                    TextField("昵称", text: $accountNickname)
+                }
+                if let accountError {
+                    Text(accountError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                Button {
+                    Task { await submitAccount() }
+                } label: {
+                    HStack {
+                        Label(accountBusy ? "请稍等…" : (accountIsRegister ? "注册并登录" : "登录"),
+                              systemImage: "person.crop.circle")
+                        if accountBusy {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(accountBusy || accountPhone.count < 11 || accountPassword.count < 6)
+                Button(accountIsRegister ? "已有账号，去登录" : "没有账号，去注册") {
+                    accountIsRegister.toggle()
+                    accountError = nil
+                }
+            }
+        } header: {
+            Text("账户")
+        } footer: {
+            Text(session.isLoggedIn
+                 ? "生活页的待办、买菜清单和快递取件码会与好友共享，对方加的你也能看见。"
+                 : "登录后生活页的待办、买菜清单和快递取件码可与好友共享；未登录时只存在本机。")
+        }
+    }
+
+    private func submitAccount() async {
+        accountBusy = true
+        accountError = nil
+        do {
+            if accountIsRegister {
+                try await SocialAPI.signUp(
+                    phone: accountPhone, password: accountPassword,
+                    nickname: accountNickname.isEmpty ? accountPhone : accountNickname)
+            } else {
+                try await SocialAPI.signIn(phone: accountPhone, password: accountPassword)
+            }
+            accountPassword = ""
+        } catch {
+            accountError = error.localizedDescription
+        }
+        accountBusy = false
     }
 
     // MARK: 每日定时提醒
