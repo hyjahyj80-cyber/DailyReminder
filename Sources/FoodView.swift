@@ -332,6 +332,7 @@ final class FoodViewModel: ObservableObject {
 
 struct FoodView: View {
     @StateObject private var model = FoodViewModel()
+    @State private var selectedPlace: FoodPlace?
 
     var body: some View {
         NavigationStack {
@@ -371,6 +372,19 @@ struct FoodView: View {
             .navigationBarHidden(true)
         }
         .tint(.orange)
+        .confirmationDialog(
+            selectedPlace?.name ?? "打开地图",
+            isPresented: Binding(
+                get: { selectedPlace != nil },
+                set: { if !$0 { selectedPlace = nil } }),
+            presenting: selectedPlace
+        ) { place in
+            Button("苹果地图") { openInAppleMaps(place) }
+            Button("高德地图") { openInAmap(place) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("用哪个地图打开？")
+        }
         .task {
             if !model.hasLoaded {
                 await model.load()
@@ -489,7 +503,7 @@ struct FoodView: View {
 
     private func foodRow(_ place: FoodPlace, highlighted: Bool) -> some View {
         Button {
-            openInMaps(place)
+            selectedPlace = place
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -523,7 +537,7 @@ struct FoodView: View {
         .buttonStyle(.plain)
     }
 
-    private func openInMaps(_ place: FoodPlace) {
+    private func openInAppleMaps(_ place: FoodPlace) {
         var components = URLComponents()
         components.scheme = "maps"
         components.queryItems = [
@@ -532,6 +546,36 @@ struct FoodView: View {
         ]
         if let url = components.url {
             UIApplication.shared.open(url)
+        }
+    }
+
+    /// 高德地图路线规划。坐标直接传：苹果地图国内与高德同为火星坐标。
+    /// 没装高德时 open 失败，回退苹果地图。
+    private func openInAmap(_ place: FoodPlace) {
+        var components = URLComponents()
+        components.scheme = "iosamap"
+        components.host = "path"
+        components.queryItems = [
+            URLQueryItem(name: "sourceApplication", value: "huanghuang"),
+            URLQueryItem(name: "sid", value: ""),
+            URLQueryItem(name: "slat", value: ""),
+            URLQueryItem(name: "slon", value: ""),
+            URLQueryItem(name: "sname", value: ""),
+            URLQueryItem(name: "did", value: ""),
+            URLQueryItem(name: "dlat", value: "\(place.latitude)"),
+            URLQueryItem(name: "dlon", value: "\(place.longitude)"),
+            URLQueryItem(name: "dname", value: place.name),
+            URLQueryItem(name: "dev", value: "0"),
+            URLQueryItem(name: "t", value: "0")
+        ]
+        guard let url = components.url else {
+            openInAppleMaps(place)
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { success in
+            if !success {
+                openInAppleMaps(place)
+            }
         }
     }
 }
