@@ -31,6 +31,9 @@ final class CallManager: NSObject, ObservableObject {
     private var hasRemoteDescription = false
     private var incomingTimeoutTask: Task<Void, Never>?
     private var callGeneration = 0
+    // 本通电话信令的起始时间：轮询从头拉会拉到上一通的 offer/end，
+    // 不过滤的话旧 end 会把新通话直接挂掉、旧 offer 会被重复处理。
+    private var signalNotBefore = Date.distantPast
 
     private func nextGeneration() -> Int {
         callGeneration += 1
@@ -47,6 +50,7 @@ final class CallManager: NSObject, ObservableObject {
         statusText = "正在呼叫…"
         processedSignalIds = []
         lastSignalTime = nil
+        signalNotBefore = Date().addingTimeInterval(-2)
         let generation = nextGeneration()
         Task {
             await requestPermissions(video: video)
@@ -94,6 +98,7 @@ final class CallManager: NSObject, ObservableObject {
             statusText = isVideo ? "视频来电" : "语音来电"
             processedSignalIds = []
             lastSignalTime = nil
+            signalNotBefore = date.addingTimeInterval(-2)
             // 来电提醒：横幅通知 + 铃声循环 + 震动，接听/挂断/超时停止
             MessageNotifier.shared.postCallNotification(peerName: peerName, isVideo: isVideo, ringId: ring.id)
             CallRinger.shared.start()
@@ -168,6 +173,7 @@ final class CallManager: NSObject, ObservableObject {
         guard let signals = try? await SocialAPI.signals(conversationId: conversationId, after: lastSignalTime) else { return }
         for signal in signals {
             if processedSignalIds.contains(signal.id) { continue }
+            if let d = parseISODate(signal.created_at), d < signalNotBefore { continue }
             processedSignalIds.insert(signal.id)
             if let t = signal.created_at { lastSignalTime = t }
             await handle(signal)
@@ -192,12 +198,15 @@ final class CallManager: NSObject, ObservableObject {
                 try await setLocalAsync(pc, answer)
                 try await SocialAPI.sendSignal(conversationId: conversationId, kind: "answer",
                                                payload: jsonString(["sdp": answer.sdp]))
+                statusText = "接通中…"
             } catch {
                 statusText = "接通失败：\(error.localizedDescription)"
             }
         case "answer":
-            guard let pc = peerConnection, let sdp = payload["sdp"] as? String else { return }
+            guard state == .outgoing, !hasRemoteDescription,
+                  let pc = peerConnection, let sdp = payload["sdp"] as? String else { return }
             do {
+                statusText = "接通中…"
                 try await setRemoteAsync(pc, RTCSessionDescription(type: .answer, sdp: sdp))
                 hasRemoteDescription = true
                 for c in pendingRemoteCandidates { pc.add(c) { _ in } }
@@ -234,7 +243,19 @@ final class CallManager: NSObject, ObservableObject {
         self.factory = factory
 
         let config = RTCConfiguration()
-        config.iceServers = [RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])]
+        // 国内网络 STUN 直连大概率打不通（对称 NAT），加免费 TURN 中继兜底，
+        // 80/443 端口不容易被运营商拦。openrelay 是公开免费服务，稳定性一般，
+        // 但比没有强；以后可换自建 coturn。
+        config.iceServers = [
+            RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302",
+                                      "stun:openrelay.metered.ca:80"]),
+            RTCIceServer(urlStrings: ["turn:openrelay.metered.ca:80",
+                                      "turn:openrelay.metered.ca:443",
+                                      "turns:openrelay.metered.ca:443"],
+                         username: "openrelayproject",
+                         credential: "openrelayproject")
+        ]
+        config.iceTransportPolicy = .all
         config.sdpSemantics = .unifiedPlan
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { return false }
