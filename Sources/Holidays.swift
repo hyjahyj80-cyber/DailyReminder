@@ -102,23 +102,30 @@ enum HolidayCalendar {
         var chinese = Calendar(identifier: .chinese)
         chinese.timeZone = WeatherDates.timeZone
         chinese.locale = Locale(identifier: "zh_CN")
+        var lastLunarDate: [String: Date] = [:]  // 闰月会重复同一农历月日，60天内同名只取第一次
         var cursor = calendar.date(byAdding: .day, value: -2, to: today) ?? today
         let scanEnd = calendar.date(byAdding: .day, value: 2, to: end) ?? end
         while cursor <= scanEnd {
-            let parts = chinese.dateComponents([.month, .day, .isLeapMonth], from: cursor)
-            if parts.isLeapMonth != true, let month = parts.month, let day = parts.day {
+            let parts = chinese.dateComponents([.month, .day], from: cursor)
+            if let month = parts.month, let day = parts.day {
                 for (lunarMonth, lunarDay, name, blessing) in lunar
                 where lunarMonth == month && lunarDay == day {
-                    result.append(Holiday(name: name,
-                                          date: calendar.startOfDay(for: cursor),
-                                          blessing: blessing))
+                    let date = calendar.startOfDay(for: cursor)
+                    if let last = lastLunarDate[name], date.timeIntervalSince(last) < 60 * 86400 {
+                        continue
+                    }
+                    lastLunarDate[name] = date
+                    result.append(Holiday(name: name, date: date, blessing: blessing))
                 }
                 // 除夕 = 春节（农历正月初一）前一天
                 if month == 1 && day == 1,
                    let eve = calendar.date(byAdding: .day, value: -1, to: cursor) {
-                    result.append(Holiday(name: "除夕",
-                                          date: calendar.startOfDay(for: eve),
-                                          blessing: "除夕守岁，年夜饭吃好，红包发起来。"))
+                    let eveDate = calendar.startOfDay(for: eve)
+                    if lastLunarDate["除夕"].map({ eveDate.timeIntervalSince($0) >= 60 * 86400 }) ?? true {
+                        lastLunarDate["除夕"] = eveDate
+                        result.append(Holiday(name: "除夕", date: eveDate,
+                                              blessing: "除夕守岁，年夜饭吃好，红包发起来。"))
+                    }
                 }
             }
             guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }

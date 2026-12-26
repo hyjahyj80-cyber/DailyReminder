@@ -162,7 +162,7 @@ struct ChatView: View {
                                     player.play(url: url)
                                 } catch {
                                     playingId = nil
-                                    error = "语音打不开：\(error.localizedDescription)"
+                                    self.error = "语音打不开：\(error.localizedDescription)"
                                 }
                             }
                         }

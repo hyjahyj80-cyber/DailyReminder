@@ -120,7 +120,7 @@ final class CallManager: NSObject, ObservableObject {
         let audioSession = RTCAudioSession.sharedInstance()
         audioSession.lockForConfiguration()
         audioSession.isAudioEnabled = false
-        try? audioSession.setActive(false, with: .notifyOthersOnDeactivation)
+        try? audioSession.setActive(false)
         audioSession.unlockForConfiguration()
         capturer?.stopCapture()
         capturer = nil
