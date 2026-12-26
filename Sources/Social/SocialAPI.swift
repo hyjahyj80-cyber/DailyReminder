@@ -163,7 +163,8 @@ enum SocialAPI {
     private static func request(path: String, method: String = "GET", body: Data? = nil,
                                 contentType: String = "application/json",
                                 authorized: Bool = true,
-                                allowRefreshRetry: Bool = true) async throws -> Data {
+                                allowRefreshRetry: Bool = true,
+                                preferReturnRepresentation: Bool = true) async throws -> Data {
         guard let url = URL(string: SupabaseConfig.baseURL + path) else {
             throw SocialError.message("地址错误")
         }
@@ -176,7 +177,11 @@ enum SocialAPI {
             req.setValue("Bearer \(SupabaseConfig.publishableKey)", forHTTPHeaderField: "Authorization")
         }
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        req.setValue("return=representation", forHTTPHeaderField: "Prefer")
+        // conversation_members 批量插入时若 return=representation，返回好友那行要过
+        // select 策略，而成员关系在同一语句里还没生效，会被 RLS 拦成 403。
+        // 这类调用传 preferReturnRepresentation: false，走 return=minimal 不回行。
+        req.setValue(preferReturnRepresentation ? "return=representation" : "return=minimal",
+                     forHTTPHeaderField: "Prefer")
         req.httpBody = body
         let (data, response) = try await URLSession.shared.data(for: req)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -187,7 +192,8 @@ enum SocialAPI {
                 if await TokenRefresher.shared.refresh() {
                     return try await request(path: path, method: method, body: body,
                                              contentType: contentType, authorized: authorized,
-                                             allowRefreshRetry: false)
+                                             allowRefreshRetry: false,
+                                             preferReturnRepresentation: preferReturnRepresentation)
                 }
                 throw SocialError.message("登录过期，请重新登录")
             }
@@ -321,7 +327,8 @@ enum SocialAPI {
         if !members.contains(me) { members.append(me) }
         let rows: [[String: Any]] = members.map { ["conversation_id": conv.id, "user_id": $0] }
         let rowsData = (try? JSONSerialization.data(withJSONObject: rows)) ?? Data()
-        _ = try await request(path: "/rest/v1/conversation_members", method: "POST", body: rowsData)
+        _ = try await request(path: "/rest/v1/conversation_members", method: "POST", body: rowsData,
+                              preferReturnRepresentation: false)
         return conv
     }
 
