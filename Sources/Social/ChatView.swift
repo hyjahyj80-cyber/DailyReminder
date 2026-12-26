@@ -44,36 +44,64 @@ struct ChatView: View {
                 Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
             }
             Divider()
-            HStack(spacing: 10) {
-                // 不要用 Button 包按住手势：Button 的按下会和 DragGesture 冲突，
-                // 真机上 onChanged/onEnded 经常不触发。用纯 Image + DragGesture。
-                Image(systemName: recorder.isRecording ? "stop.circle.fill" : "mic.circle.fill")
-                    .font(.system(size: 34))
-                    .foregroundStyle(recorder.isRecording ? .red : .blue)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in
-                                if !recorder.isRecording && !recorder.isStarting {
-                                    recorder.start { msg in error = msg }
-                                }
+            if recorder.isRecording || recorder.isStarting {
+                // 录音状态：点麦克风开始，点「发送」结束并发送，点「取消」丢弃
+                HStack(spacing: 14) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 14, height: 14)
+                        .opacity(Int(recorder.elapsed * 2) % 2 == 0 ? 1 : 0.35)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(recorder.isStarting ? "准备录音…" : "正在录音 \(recordingTimeText)")
+                            .font(.body.weight(.semibold))
+                        // 简易波形：随计时跳动
+                        HStack(spacing: 3) {
+                            ForEach(0..<18, id: \.self) { i in
+                                Capsule()
+                                    .fill(Color.red.opacity(0.75))
+                                    .frame(width: 3, height: waveHeight(i))
                             }
-                            .onEnded { _ in
-                                Task { await finishRecording() }
-                            }
-                    )
-                Text(recorder.isRecording ? "录音中 \(Int(recorder.elapsed))秒，松开发送" : "按住麦克风说话")
-                    .font(.footnote).foregroundStyle(.secondary)
-                TextField("发消息", text: $input, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
-                Button("发送") { Task { await send() } }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        .frame(height: 22)
+                    }
+                    Spacer()
+                    Button("取消") { recorder.cancel() }
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                    Button("发送") { Task { await finishRecording() } }
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 22).padding(.vertical, 12)
+                        .background(Color.green, in: Capsule())
+                        .disabled(recorder.isStarting)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial)
+            } else {
+                HStack(spacing: 10) {
+                    // 点一下开始录音，触控区放大好点
+                    Button {
+                        error = nil
+                        recorder.start { msg in error = msg }
+                    } label: {
+                        Image(systemName: "mic.circle.fill")
+                            .font(.system(size: 40))
+                            .foregroundStyle(.blue)
+                            .frame(width: 52, height: 52)
+                            .contentShape(Rectangle())
+                    }
+                    TextField("发消息", text: $input, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...4)
+                    Button("发送") { Task { await send() } }
+                        .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
             }
         }
         .navigationTitle(title)
@@ -89,6 +117,11 @@ struct ChatView: View {
                         CallManager.shared.startCall(conversationId: conversation.id, peerName: peerName, video: true)
                     } label: { Image(systemName: "video.fill") }
                 }
+            }
+        }
+        .onChange(of: recorder.elapsed) { value in
+            if recorder.isRecording && value >= 59.5 {
+                Task { await finishRecording() }
             }
         }
         .onAppear {
@@ -180,12 +213,22 @@ struct ChatView: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private var recordingTimeText: String {
+        let s = Int(recorder.elapsed)
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private func waveHeight(_ i: Int) -> CGFloat {
+        let phase = recorder.elapsed * 6 + Double(i) * 0.9
+        return CGFloat(6 + abs(sin(phase)) * 16)
+    }
+
     private func finishRecording() async {
         guard let (url, duration) = recorder.stop() else {
-            if error == nil { error = "没录上，按住麦克风说话，松开发送" }
+            if error == nil { error = "没录上，点麦克风再录一次" }
             return
         }
-        guard duration >= 0.5 else { error = "太短了，按住多说一会儿"; return }
+        guard duration >= 0.5 else { error = "太短了，多说一会儿再发送"; return }
         do {
             try await SocialAPI.sendVoice(conversationId: conversation.id, fileURL: url, duration: duration)
             await load()
@@ -266,6 +309,19 @@ final class SocialVoiceRecorder: ObservableObject {
         } catch {
             onError?("录音启动失败：\(error.localizedDescription)")
         }
+    }
+
+    func cancel() {
+        stopRequested = true
+        timer?.invalidate(); timer = nil
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        isStarting = false
+        startDate = nil
+        elapsed = 0
+        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        fileURL = nil
     }
 
     func stop() -> (URL, Double)? {
