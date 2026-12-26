@@ -333,6 +333,12 @@ final class FoodViewModel: ObservableObject {
 struct FoodView: View {
     @StateObject private var model = FoodViewModel()
     @State private var selectedPlace: FoodPlace?
+    // 「抽一家」抽奖状态
+    @State private var showDraw = false
+    @State private var isDrawing = false
+    @State private var drawDisplayPlace: FoodPlace?
+    @State private var drawResult: FoodPlace?
+    @State private var drawTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -372,6 +378,10 @@ struct FoodView: View {
             .navigationBarHidden(true)
         }
         .tint(.orange)
+        .sheet(isPresented: $showDraw) {
+            drawSheet
+                .presentationDetents([.fraction(0.65), .large])
+        }
         .confirmationDialog(
             selectedPlace?.name ?? "打开地图",
             isPresented: Binding(
@@ -394,9 +404,25 @@ struct FoodView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("附近美食")
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+            HStack(alignment: .center) {
+                Text("附近美食")
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 12)
+                Button {
+                    startDraw()
+                } label: {
+                    Label("抽一家", systemImage: "die.face.5.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.orange, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.places.isEmpty || model.isLoading)
+                .opacity(model.places.isEmpty || model.isLoading ? 0.4 : 1)
+            }
             Label("\(model.placeName)周边 10 公里",
                   systemImage: model.isFallback
                     ? "mappin.and.ellipse" : "location.fill")
@@ -535,6 +561,171 @@ struct FoodView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - 抽一家（抽奖）
+
+    /// 开始抽奖：店名快速滚动约 2 秒、逐渐减速，最后停在随机抽中的一家。
+    private func startDraw() {
+        let pool = model.places
+        guard !pool.isEmpty else { return }
+        drawTask?.cancel()
+        showDraw = true
+        isDrawing = true
+        drawResult = nil
+        drawDisplayPlace = pool.randomElement()
+        guard let result = pool.randomElement() else { return }
+
+        drawTask = Task { @MainActor in
+            // 每一步的停顿：先快后慢，总时长约 1.8 秒
+            let delays: [Double] = [0.04, 0.04, 0.04, 0.04, 0.04,
+                                    0.06, 0.06, 0.06, 0.06,
+                                    0.09, 0.09, 0.09,
+                                    0.13, 0.13,
+                                    0.18, 0.26, 0.36]
+            let tick = UISelectionFeedbackGenerator()
+            tick.prepare()
+            for delay in delays {
+                if Task.isCancelled { return }
+                // 滚动时尽量不连着出现同一家
+                var next = pool.randomElement()
+                if pool.count > 1 {
+                    while next?.id == drawDisplayPlace?.id {
+                        next = pool.randomElement()
+                    }
+                }
+                withAnimation(.easeInOut(duration: min(delay, 0.15))) {
+                    drawDisplayPlace = next
+                }
+                tick.selectionChanged()
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            if Task.isCancelled { return }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                drawDisplayPlace = result
+                drawResult = result
+                isDrawing = false
+            }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
+    private func closeDraw() {
+        drawTask?.cancel()
+        drawTask = nil
+        isDrawing = false
+        showDraw = false
+    }
+
+    private var drawSheet: some View {
+        ZStack {
+            AppBackgroundView()
+
+            VStack(spacing: 18) {
+                Label(isDrawing ? "正在抽…" : "抽中了！",
+                      systemImage: "die.face.5.fill")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+
+                // 滚动中的店名 / 抽中的结果大卡
+                VStack(spacing: 10) {
+                    Text(drawDisplayPlace?.name ?? "…")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .frame(minHeight: 84)
+                        .scaleEffect(isDrawing ? 0.96 : 1.0)
+
+                    if let result = drawResult, !isDrawing {
+                        Text("\(result.category) · \(result.distanceText)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        if let detail = result.detailText {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .multilineTextAlignment(.center)
+                        }
+                    } else {
+                        Text("附近 \(model.places.count) 家里随机抽一家")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(24)
+                .background(.white.opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 24))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24)
+                        .stroke(Color.orange.opacity(isDrawing ? 0.3 : 0.7),
+                                lineWidth: isDrawing ? 1 : 2)
+                )
+
+                if let result = drawResult, !isDrawing {
+                    Button {
+                        // 先关弹窗，再走现有的地图选择（苹果 / 高德）
+                        closeDraw()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            selectedPlace = result
+                        }
+                    } label: {
+                        Label("就这家，去导航", systemImage: "location.fill")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Color.orange,
+                                        in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 12) {
+                        Button {
+                            startDraw()
+                        } label: {
+                            Label("再抽一次", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+
+                        Button {
+                            closeDraw()
+                        } label: {
+                            Text("关闭")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    }
+                } else {
+                    Button {
+                        closeDraw()
+                    } label: {
+                        Text("关闭")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+            }
+            .padding(24)
+        }
+        .onDisappear {
+            // 下滑关掉弹窗时停掉滚动
+            drawTask?.cancel()
+            drawTask = nil
+            isDrawing = false
+        }
     }
 
     private func openInAppleMaps(_ place: FoodPlace) {
