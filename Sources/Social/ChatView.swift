@@ -120,9 +120,18 @@ struct ChatView: View {
                 }
                 if msg.kind == "voice" {
                     Button {
-                        if let urlText = msg.audio_url, let url = URL(string: urlText) {
+                        // audio_url 存的是 storage 路径，播放前先签临时链接
+                        if let audioRef = msg.audio_url {
                             playingId = msg.id
-                            player.play(url: url)
+                            Task {
+                                do {
+                                    let url = try await SocialAPI.voicePlaybackURL(audioRef: audioRef)
+                                    player.play(url: url)
+                                } catch {
+                                    playingId = nil
+                                    error = "语音打不开：\(error.localizedDescription)"
+                                }
+                            }
                         }
                     } label: {
                         HStack(spacing: 6) {

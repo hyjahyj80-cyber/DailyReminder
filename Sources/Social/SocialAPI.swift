@@ -270,16 +270,33 @@ enum SocialAPI {
         return try JSONDecoder().decode([Profile].self, from: data).first
     }
 
+    /// 按手机号精确找好友：走 RPC（security definer），profiles 表本身不再全公开，
+    /// 登录用户没法再拉全量手机号列表。隐私 SQL 还没跑时 RPC 不存在（404），
+    /// 回退旧的直查，保证新版 App 在跑 SQL 前后都能用。
     static func searchProfile(phone: String) async throws -> Profile? {
-        let data = try await request(path: "/rest/v1/profiles?phone=eq.\(phone)&select=*")
-        return try JSONDecoder().decode([Profile].self, from: data).first
+        do {
+            let data = try await request(path: "/rest/v1/rpc/search_profile_by_phone", method: "POST",
+                                         body: jsonBody(["p_phone": phone]))
+            return try JSONDecoder().decode([Profile].self, from: data).first
+        } catch {
+            let data = try await request(path: "/rest/v1/profiles?phone=eq.\(phone)&select=*")
+            return try JSONDecoder().decode([Profile].self, from: data).first
+        }
     }
 
+    /// 按 id 批量查昵称（好友列表/群成员/通知发件人）：走 RPC，只返回自己、
+    /// 好友（含待同意）和同会话成员的资料。隐私 SQL 没跑时回退旧直查。
     static func profiles(ids: [String]) async throws -> [Profile] {
         guard !ids.isEmpty else { return [] }
-        let list = ids.joined(separator: ",")
-        let data = try await request(path: "/rest/v1/profiles?id=in.(\(list))&select=*")
-        return try JSONDecoder().decode([Profile].self, from: data)
+        do {
+            let body = (try? JSONSerialization.data(withJSONObject: ["p_ids": ids])) ?? Data()
+            let data = try await request(path: "/rest/v1/rpc/profiles_by_ids", method: "POST", body: body)
+            return try JSONDecoder().decode([Profile].self, from: data)
+        } catch {
+            let list = ids.joined(separator: ",")
+            let data = try await request(path: "/rest/v1/profiles?id=in.(\(list))&select=*")
+            return try JSONDecoder().decode([Profile].self, from: data)
+        }
     }
 
     static func friendships() async throws -> [Friendship] {
@@ -382,10 +399,54 @@ enum SocialAPI {
         let audio = try Data(contentsOf: fileURL)
         _ = try await request(path: "/storage/v1/object/voice/\(name)", method: "POST",
                               body: audio, contentType: "audio/mp4")
-        let publicURL = "\(SupabaseConfig.baseURL)/storage/v1/object/public/voice/\(name)"
+        // audio_url 只存 storage 路径（文件名），不存公开 URL：
+        // bucket 改私密后，播放时再用登录 token 签 1 小时临时链接。
         _ = try await request(path: "/rest/v1/messages", method: "POST",
                               body: jsonBody(["conversation_id": conversationId, "sender": me, "kind": "voice",
-                                              "audio_url": publicURL, "duration": duration]))
+                                              "audio_url": name, "duration": duration]))
+    }
+
+    /// 语音播放地址：新消息 audio_url 是 storage 路径，签临时链接再播；
+    /// 旧消息存的是完整公开 URL，提取出文件名同样走签名（bucket 改私密后
+    /// 旧语音也能播）；签名失败（比如隐私 SQL 还没跑、策略没生效）时
+    /// 回退公开 URL，尽量不断。
+    static func voicePlaybackURL(audioRef: String) async throws -> URL {
+        let path = voiceStoragePath(from: audioRef)
+        guard let path, !path.isEmpty else {
+            guard let url = URL(string: audioRef) else { throw SocialError.message("语音地址不对") }
+            return url
+        }
+        do {
+            let data = try await request(path: "/storage/v1/object/sign/voice/\(path)", method: "POST",
+                                         body: jsonBody(["expiresIn": 3600]))
+            struct SignResponse: Decodable { var signedURL: String }
+            let signed = try JSONDecoder().decode(SignResponse.self, from: data).signedURL
+            if signed.hasPrefix("http"), let url = URL(string: signed) { return url }
+            let full = signed.hasPrefix("/storage/v1")
+                ? SupabaseConfig.baseURL + signed
+                : SupabaseConfig.baseURL + "/storage/v1" + (signed.hasPrefix("/") ? signed : "/" + signed)
+            guard let url = URL(string: full) else { throw SocialError.message("语音地址不对") }
+            return url
+        } catch {
+            // 签名拿不到时回退公开链接（bucket 还是 public 时能播）
+            if audioRef.hasPrefix("http"), let url = URL(string: audioRef) { return url }
+            guard let url = URL(string: "\(SupabaseConfig.baseURL)/storage/v1/object/public/voice/\(path)") else {
+                throw SocialError.message("语音打不开，请重新登录再试")
+            }
+            return url
+        }
+    }
+
+    /// 从 audio_url 里提取 voice bucket 内的路径：
+    /// 新格式就是文件名；旧格式是 .../object/public/voice/<文件名>。
+    private static func voiceStoragePath(from audioRef: String) -> String? {
+        if let range = audioRef.range(of: "/object/public/voice/") {
+            let rest = String(audioRef[range.upperBound...])
+            return rest.split(separator: "?").first.map(String.init)
+        }
+        if audioRef.hasPrefix("http") { return nil }
+        if audioRef.hasPrefix("voice/") { return String(audioRef.dropFirst("voice/".count)) }
+        return audioRef
     }
 
     // MARK: Call signals
