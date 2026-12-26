@@ -20,7 +20,7 @@ struct DailyReminderApp: App {
                 ContentView(model: model, backgroundImage: $backgroundImage)
                     .tabItem { Label("天气", systemImage: "cloud.sun.fill") }
                 HolidayView()
-                    .tabItem { Label("重要日期", systemImage: "gift.fill") }
+                    .tabItem { Label("日期", systemImage: "gift.fill") }
                 SocialRootView()
                     .tabItem { Label("社交", systemImage: "message.fill") }
                 SettingsView(model: model, updateChecker: updateChecker,

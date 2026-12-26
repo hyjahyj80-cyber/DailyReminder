@@ -12,7 +12,7 @@ struct HolidayView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Text("重要日期")
+                        Text("日期")
                             .font(.system(size: 34, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
 
