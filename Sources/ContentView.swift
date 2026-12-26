@@ -105,6 +105,13 @@ struct ContentView: View {
         let name = speechName.trimmingCharacters(in: .whitespacesAndNewlines)
         var text = (name.isEmpty ? "" : "\(name)。")
             + "今天是\(WeatherDates.dateOnly(now))，\(WeatherDates.weekday(now))。"
+        let holidays = HolidayCalendar.upcoming(from: now, withinDays: 2)
+        for holiday in holidays where holiday.daysFromToday(now: now) == 0 {
+            text += "今天是\(holiday.name)。\(holiday.blessing)"
+        }
+        for holiday in holidays where holiday.daysFromToday(now: now) == 1 {
+            text += "明天是\(holiday.name)，别忘了。"
+        }
         text += "\(weather.placeName)现在\(WeatherCondition.description(weather.weatherCode))，气温\(WeatherText.spokenTemperature(weather.temperature))。"
         if let today = weather.days.first(where: {
             WeatherDates.calendar.isDate($0.date, inSameDayAs: now)
