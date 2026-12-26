@@ -75,7 +75,7 @@ struct SettingsView: View {
     @StateObject private var recorder = VoiceRecorder()
     @Environment(\.openURL) private var openURL
     @AppStorage("speech.autoSpeak") private var autoSpeak = true
-    @AppStorage("speech.name") private var speechName = "黄黄每日天气提醒"
+    @AppStorage("speech.name") private var speechName = "每日天气提醒"
     @AppStorage("speech.voiceIdentifier") private var voiceIdentifier = ""
     @AppStorage("speech.rate") private var speechRate = 0.48
     @AppStorage("recording.useForNotification") private var useRecordingForNotification = false

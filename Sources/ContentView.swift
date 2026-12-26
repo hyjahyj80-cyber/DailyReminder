@@ -9,7 +9,7 @@ struct ContentView: View {
     @StateObject private var announcer = SpeechAnnouncer()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("speech.autoSpeak") private var autoSpeak = true
-    @AppStorage("speech.name") private var speechName = "黄黄每日天气提醒"
+    @AppStorage("speech.name") private var speechName = "每日天气提醒"
     @AppStorage("speech.voiceIdentifier") private var voiceIdentifier = ""
     @AppStorage("speech.rate") private var speechRate = 0.48
     @AppStorage("recording.playFirst") private var playRecordingFirst = false

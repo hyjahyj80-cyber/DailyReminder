@@ -12,6 +12,10 @@ struct DailyReminderApp: App {
 
     init() {
         UNUserNotificationCenter.current().delegate = notificationDelegate
+        // 旧默认播报名字迁移：存的是旧名就换成新名，用户自己改过的其他名字不动
+        if UserDefaults.standard.string(forKey: "speech.name") == "黄黄每日天气提醒" {
+            UserDefaults.standard.set("每日天气提醒", forKey: "speech.name")
+        }
     }
 
     var body: some Scene {
@@ -285,7 +289,7 @@ final class ReminderModel: ObservableObject {
         for (index, item) in planned.enumerated() {
             let (day, date) = item
             let content = UNMutableNotificationContent()
-            content.title = "\(WeatherDates.fullDate(day.date)) · 黄黄每日天气提醒"
+            content.title = "\(WeatherDates.fullDate(day.date)) · 每日天气提醒"
             let precip = PrecipitationSummary.text(
                 for: PrecipitationSummary.hours(in: snapshot, for: day))
             content.body = "\(snapshot.placeName)：\(WeatherCondition.description(day.weatherCode))，最高 \(WeatherText.temperature(day.maximum))，最低 \(WeatherText.temperature(day.minimum))。\(precip)。穿衣提醒：\(ClothingAdvice.text(for: day))点开听语音播报。"
