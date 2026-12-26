@@ -33,11 +33,16 @@ struct DailyReminderApp: App {
                 .task {
                     // 消息提醒轮询（不在聊天页时横幅+提示音，来电铃声在 CallManager）
                     MessageNotifier.shared.start()
+                    // 重要日期提醒：打开 App 时刷新未来一年节日排期
+                    await HolidayNotifier.refresh()
                     // 启动时自动检查一次更新，有新版在「设置」tab 显示红点
                     await updateChecker.check()
                 }
                 .onChange(of: scenePhase) { phase in
                     MessageNotifier.shared.isAppActive = phase == .active
+                    if phase == .active {
+                        Task { await HolidayNotifier.refresh() }
+                    }
                 }
         }
     }

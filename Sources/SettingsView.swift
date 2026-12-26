@@ -79,6 +79,8 @@ struct SettingsView: View {
     @AppStorage("speech.rate") private var speechRate = 0.48
     @AppStorage("recording.useForNotification") private var useRecordingForNotification = false
     @AppStorage("recording.playFirst") private var playRecordingFirst = false
+    @AppStorage(HolidayNotifier.enabledKey) private var holidayEnabled = true
+    @AppStorage(HolidayNotifier.advanceDaysKey) private var holidayAdvanceDays = 0
     @State private var pickerItem: PhotosPickerItem? = nil
     @State private var copiedWechat = false
 
@@ -86,6 +88,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 reminderSection
+                holidaySection
                 speechSection
                 updateSection
             }
@@ -139,6 +142,42 @@ struct SettingsView: View {
             Text("每日定时提醒")
         } footer: {
             Text("到点发通知提醒，点开通知自动语音播报天气。提醒采用最近一次获取的预报，打开 App 可更新未来 7 天排期。")
+        }
+    }
+
+    // MARK: 重要日期提醒
+
+    private var holidaySection: some View {
+        Section {
+            Toggle(isOn: $holidayEnabled) {
+                Label("重要日期提醒", systemImage: "gift.fill")
+            }
+            .tint(.cyan)
+            .onChange(of: holidayEnabled) { _ in
+                Task { await HolidayNotifier.refresh() }
+            }
+
+            Picker(selection: $holidayAdvanceDays) {
+                Text("节日当天早上 8 点").tag(0)
+                Text("提前 1 天").tag(1)
+                Text("提前 3 天").tag(3)
+            } label: {
+                Label("提醒时间", systemImage: "calendar.badge.clock")
+            }
+            .disabled(!holidayEnabled)
+            .onChange(of: holidayAdvanceDays) { _ in
+                Task { await HolidayNotifier.refresh() }
+            }
+
+            NavigationLink {
+                HolidayListView()
+            } label: {
+                Label("未来一年节日", systemImage: "list.bullet")
+            }
+        } header: {
+            Text("重要日期提醒")
+        } footer: {
+            Text("春节、圣诞节、妇女节、母亲节等重要日期，到点发通知提醒。打开 App 时会自动排好未来一年的节日。")
         }
     }
 
@@ -353,5 +392,30 @@ struct SettingsView: View {
         } footer: {
             Text("打开 App 时会自动检查一次，有新版本时底部「设置」会出现红点。")
         }
+    }
+}
+
+// MARK: - 未来一年节日列表
+
+struct HolidayListView: View {
+    var body: some View {
+        List(HolidayCalendar.upcoming(withinDays: 365)) { holiday in
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(holiday.name)
+                        .font(.body.weight(.semibold))
+                    Text("\(WeatherDates.dateOnly(holiday.date)) \(WeatherDates.shortWeekday(holiday.date))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text(holiday.countdownText())
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(holiday.daysFromToday() == 0 ? .orange : .cyan)
+            }
+            .padding(.vertical, 2)
+        }
+        .navigationTitle("未来一年节日")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

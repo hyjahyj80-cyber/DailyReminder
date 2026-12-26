@@ -38,6 +38,7 @@ struct ContentView: View {
                         }
                     }
                     speakButton
+                    holidayCard
                     forecastCard
                     Text("天气由 Open-Meteo 提供 · 默认跟随实时位置，定位失败显示怀来\n日期和提醒均使用北京时间。提醒、播报和背景在底部「设置」里调整。")
                         .font(.footnote)
@@ -242,6 +243,36 @@ struct ContentView: View {
         .padding(22)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
         .contentShape(RoundedRectangle(cornerRadius: 24))
+    }
+
+    private var holidayCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("重要日期", systemImage: "gift.fill")
+                .font(.headline)
+                .foregroundStyle(.cyan)
+            ForEach(Array(HolidayCalendar.upcoming().prefix(3))) { holiday in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(holiday.name)
+                            .font(.subheadline.weight(.semibold))
+                        Text(holiday.dateText)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer(minLength: 0)
+                    Text(holiday.countdownText())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(holiday.daysFromToday() == 0 ? .orange : .cyan)
+                }
+                .padding(.vertical, 2)
+            }
+            Text("节日当天早上 8 点提醒，在「设置 → 重要日期提醒」里可改提前天数")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.5))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(22)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
     }
 
     private var forecastCard: some View {
