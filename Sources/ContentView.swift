@@ -40,10 +40,6 @@ struct ContentView: View {
                     }
                     speakButton
                     forecastCard
-                    Text("天气由 Open-Meteo 提供 · 默认跟随实时位置，定位失败显示怀来\n日期和提醒均使用北京时间。提醒、播报和背景在底部「设置」里调整。")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.5))
-                        .lineSpacing(5)
                 }
                 .padding(24)
                 .frame(maxWidth: 600, alignment: .leading)
