@@ -50,7 +50,7 @@ targets:
         CFBundleDevelopmentRegion: zh-Hans
         NSMicrophoneUsageDescription: 录制提醒声音、发语音消息和语音视频通话需要麦克风。
         NSCameraUsageDescription: 视频通话需要摄像头。
-        NSLocationWhenInUseUsageDescription: 获取你当前所在县/市的位置，显示当地天气；定位失败时显示怀来天气。
+        NSLocationWhenInUseUsageDescription: 获取你当前所在县/市的位置，显示当地天气和附近美食；定位失败时显示怀来。
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:

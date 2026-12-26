@@ -21,6 +21,8 @@ struct DailyReminderApp: App {
                     .tabItem { Label("天气", systemImage: "cloud.sun.fill") }
                 HolidayView()
                     .tabItem { Label("日期", systemImage: "gift.fill") }
+                FoodView()
+                    .tabItem { Label("美食", systemImage: "fork.knife") }
                 SocialRootView()
                     .tabItem { Label("社交", systemImage: "message.fill") }
                 SettingsView(model: model, updateChecker: updateChecker,
