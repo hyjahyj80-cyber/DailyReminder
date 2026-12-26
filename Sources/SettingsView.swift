@@ -189,9 +189,6 @@ struct SettingsView: View {
                 Label("使用实时位置天气", systemImage: "location.fill")
             }
             .tint(.cyan)
-            Text("开着时显示你所在县/市的天气（如在涿鹿县就显示涿鹿县）；关掉或定位失败则显示怀来。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
             Toggle(isOn: $autoSpeak) {
                 Label("打开 App 自动语音播报", systemImage: "speaker.wave.2")
@@ -260,7 +257,7 @@ struct SettingsView: View {
     private var recordingSettings: some View {
         Group {
             Label("我的录音", systemImage: "mic.circle")
-            Text("录一段自己的声音（最长 30 秒），可以当每日提醒的通知铃声，比如录一句「黄英杰起床看天气了」。")
+            Text("录一段自己的声音（最长 30 秒），可以当每日提醒的通知铃声。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 16) {
@@ -364,22 +361,6 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            if let qrURL = Bundle.main.url(forResource: "AuthorWechatQR", withExtension: "jpg")
-                ?? Bundle.main.url(forResource: "AuthorWechatQR", withExtension: "jpg", subdirectory: "Resources"),
-               let qrImage = UIImage(contentsOfFile: qrURL.path) {
-                VStack(spacing: 8) {
-                    Image(uiImage: qrImage)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 260)
-                        .cornerRadius(12)
-                    Text("扫二维码，添加作者微信")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-            }
             Button {
                 UIPasteboard.general.string = "HYJ-9-25"
                 copiedWechat = true
@@ -389,8 +370,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("软件更新")
-        } footer: {
-            Text("打开 App 时会自动检查一次，有新版本时底部「设置」会出现红点。")
         }
     }
 }

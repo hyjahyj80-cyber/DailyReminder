@@ -45,7 +45,11 @@ struct DailyReminderApp: App {
                 .onChange(of: scenePhase) { phase in
                     MessageNotifier.shared.isAppActive = phase == .active
                     if phase == .active {
-                        Task { await HolidayNotifier.refresh() }
+                        // 回到前台按当前位置刷新天气，并重排未来 7 天提醒
+                        Task {
+                            await model.refresh()
+                            await HolidayNotifier.refresh()
+                        }
                     }
                 }
         }
@@ -160,6 +164,13 @@ final class ReminderModel: ObservableObject {
             if let current = await locationProvider.currentPlace() {
                 place = current
                 locationMessage = nil
+            } else if let cached = weather {
+                // 定位失败先用上次地点，不直接跳回怀来
+                place = WeatherPlace(name: cached.placeName,
+                                     latitude: cached.latitude,
+                                     longitude: cached.longitude,
+                                     isCurrentLocation: false)
+                locationMessage = "定位失败或未授权，当前显示上次位置（\(cached.placeName)）天气。可在系统设置里允许定位后点刷新。"
             } else {
                 locationMessage = "定位失败或未授权，当前显示怀来天气。可在系统设置里允许定位后点刷新。"
             }
