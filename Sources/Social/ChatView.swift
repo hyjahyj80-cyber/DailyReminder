@@ -78,6 +78,7 @@ struct ChatView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             if conversation.type == "direct" {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {

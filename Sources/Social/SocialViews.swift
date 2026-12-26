@@ -132,7 +132,9 @@ struct SocialLoginView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .background { AppBackgroundView() }
             .navigationTitle("社交")
+            .toolbarBackground(.hidden, for: .navigationBar)
         }
     }
 
@@ -158,10 +160,12 @@ struct SocialHomeView: View {
     @State private var tab = 0
     @State private var showSearch = false
     @State private var showGroup = false
-    @State private var openConversation: Conversation?
+    @State private var path: [Conversation] = []
+    @State private var openingFriendId: String?
+    @State private var openError: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 Picker("", selection: $tab) {
                     Text("聊天").tag(0)
@@ -173,7 +177,21 @@ struct SocialHomeView: View {
 
                 if tab == 0 { conversationList } else { friendList }
             }
+            .background { AppBackgroundView() }
             .navigationTitle("社交")
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationDestination(for: Conversation.self) { conv in
+                ChatView(conversation: conv, title: store.title(for: conv),
+                         peerName: store.otherProfile(for: conv)?.displayName ?? store.title(for: conv))
+            }
+            .alert("打不开聊天", isPresented: Binding(
+                get: { openError != nil },
+                set: { if !$0 { openError = nil } }
+            )) {
+                Button("知道了", role: .cancel) { openError = nil }
+            } message: {
+                Text(openError ?? "")
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Menu {
@@ -188,24 +206,12 @@ struct SocialHomeView: View {
                     } label: { Image(systemName: "plus") }
                 }
             }
-            .background {
-                NavigationLink(isActive: Binding(
-                    get: { openConversation != nil },
-                    set: { if !$0 { openConversation = nil } }
-                )) {
-                    if let conv = openConversation {
-                        ChatView(conversation: conv, title: store.title(for: conv),
-                                 peerName: store.otherProfile(for: conv)?.displayName ?? store.title(for: conv))
-                    }
-                } label: { EmptyView() }
-                .hidden()
-            }
             .sheet(isPresented: $showSearch) { AddFriendView(store: store) }
             .sheet(isPresented: $showGroup) {
                 CreateGroupView(store: store) { conv in
                     Task {
                         try? await Task.sleep(nanoseconds: 350_000_000)
-                        openConversation = conv
+                        path = [conv]
                     }
                 }
             }
@@ -224,7 +230,7 @@ struct SocialHomeView: View {
                 Text(err).foregroundStyle(.red).font(.footnote)
             }
             ForEach(store.conversations) { conv in
-                Button { openConversation = conv } label: {
+                Button { path = [conv] } label: {
                     HStack {
                         Image(systemName: conv.type == "group" ? "person.3.fill" : "person.fill")
                             .frame(width: 36, height: 36)
@@ -278,11 +284,17 @@ struct SocialHomeView: View {
             Section("我的好友") {
                 ForEach(store.friends) { friend in
                     Button {
+                        guard openingFriendId == nil else { return }
+                        openingFriendId = friend.id
                         Task {
-                            if let conv = try? await SocialAPI.directConversation(with: friend.id) {
+                            do {
+                                let conv = try await SocialAPI.directConversation(with: friend.id)
                                 await store.refresh()
-                                openConversation = conv
+                                path = [conv]
+                            } catch {
+                                openError = error.localizedDescription
                             }
+                            openingFriendId = nil
                         }
                     } label: {
                         HStack {
@@ -293,8 +305,12 @@ struct SocialHomeView: View {
                                 Text(friend.displayName).foregroundStyle(.primary)
                                 Text(friend.phone).font(.footnote).foregroundStyle(.secondary)
                             }
+                            Spacer()
+                            if openingFriendId == friend.id { ProgressView() }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .disabled(openingFriendId != nil)
                 }
                 if store.friends.isEmpty {
                     Text("还没有好友，点右上角 + 按手机号添加。").foregroundStyle(.secondary)
@@ -343,6 +359,7 @@ struct AddFriendView: View {
             .scrollContentBackground(.hidden)
             .background { AppBackgroundView() }
             .navigationTitle("添加好友")
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }
             }
@@ -409,6 +426,7 @@ struct CreateGroupView: View {
             .scrollContentBackground(.hidden)
             .background { AppBackgroundView() }
             .navigationTitle("建群聊")
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } }
             }

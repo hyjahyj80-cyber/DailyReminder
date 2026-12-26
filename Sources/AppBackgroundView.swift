@@ -15,7 +15,7 @@ struct AppBackgroundView: View {
                     .frame(minWidth: 0, maxWidth: .infinity,
                            minHeight: 0, maxHeight: .infinity)
                     .clipped()
-                    .overlay(Color.black.opacity(0.55))
+                    .overlay(Color.black.opacity(0.45))
             } else {
                 Color.black
             }
