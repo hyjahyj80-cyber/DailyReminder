@@ -196,12 +196,16 @@ struct SettingsView: View {
             }
             .tint(.cyan)
 
-            HStack {
+            VStack(alignment: .leading, spacing: 10) {
                 Label("播报名字", systemImage: "textformat")
                 TextField("留空不念名字", text: $speechName)
-                    .multilineTextAlignment(.trailing)
                     .submitLabel(.done)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.primary.opacity(0.06))
+                    .cornerRadius(10)
             }
+            .padding(.vertical, 4)
 
             voiceSettings
             recordingSettings

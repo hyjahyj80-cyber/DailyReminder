@@ -124,11 +124,15 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(speechName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "天气" : speechName)
                 .font(.headline)
                 .foregroundStyle(.white.opacity(0.85))
-            Spacer()
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .allowsTightening(true)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
             Button {
                 Task { await model.refresh() }
             } label: {

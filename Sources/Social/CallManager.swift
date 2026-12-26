@@ -30,6 +30,12 @@ final class CallManager: NSObject, ObservableObject {
     private var pendingRemoteCandidates: [RTCIceCandidate] = []
     private var hasRemoteDescription = false
     private var incomingTimeoutTask: Task<Void, Never>?
+    private var callGeneration = 0
+
+    private func nextGeneration() -> Int {
+        callGeneration += 1
+        return callGeneration
+    }
 
     // MARK: 发起通话
     func startCall(conversationId: String, peerName: String, video: Bool) {
@@ -41,9 +47,14 @@ final class CallManager: NSObject, ObservableObject {
         statusText = "正在呼叫…"
         processedSignalIds = []
         lastSignalTime = nil
+        let generation = nextGeneration()
         Task {
             await requestPermissions(video: video)
-            setupPeerConnection()
+            guard generation == callGeneration, state == .outgoing else { return }
+            guard setupPeerConnection() else {
+                statusText = "通话启动失败，点红色按钮挂断后重试"
+                return
+            }
             do {
                 try await SocialAPI.sendSignal(conversationId: conversationId, kind: "ring",
                                                payload: jsonString(["video": video, "fromName": SocialSession.shared.nickname]))
@@ -56,8 +67,9 @@ final class CallManager: NSObject, ObservableObject {
                 statusText = "等待对方接听…"
                 startPolling()
             } catch {
+                // 不要立刻 endCall：界面瞬间消失看起来像闪退。
+                // 保留呼叫界面显示错误，用户点红色按钮退出。
                 statusText = "呼叫失败：\(error.localizedDescription)"
-                endCall(sendSignal: true)
             }
         }
     }
@@ -102,14 +114,20 @@ final class CallManager: NSObject, ObservableObject {
         incomingTimeoutTask?.cancel(); incomingTimeoutTask = nil
         state = .connecting
         statusText = "接通中…"
+        let generation = nextGeneration()
         Task {
             await requestPermissions(video: isVideo)
-            setupPeerConnection()
+            guard generation == callGeneration, state == .connecting else { return }
+            guard setupPeerConnection() else {
+                statusText = "通话启动失败，点红色按钮挂断后重试"
+                return
+            }
             startPolling()
         }
     }
 
     func endCall(sendSignal: Bool) {
+        callGeneration += 1
         CallRinger.shared.stop()
         incomingTimeoutTask?.cancel(); incomingTimeoutTask = nil
         if sendSignal && state != .idle && !conversationId.isEmpty {
@@ -119,7 +137,6 @@ final class CallManager: NSObject, ObservableObject {
         pollTask?.cancel(); pollTask = nil
         let audioSession = RTCAudioSession.sharedInstance()
         audioSession.lockForConfiguration()
-        audioSession.isAudioEnabled = false
         try? audioSession.setActive(false)
         audioSession.unlockForConfiguration()
         capturer?.stopCapture()
@@ -208,7 +225,8 @@ final class CallManager: NSObject, ObservableObject {
     }
 
     // MARK: WebRTC 搭建
-    private func setupPeerConnection() {
+    @discardableResult
+    private func setupPeerConnection() -> Bool {
         RTCInitializeSSL()
         let factory = RTCPeerConnectionFactory(
             encoderFactory: RTCDefaultVideoEncoderFactory(),
@@ -219,7 +237,7 @@ final class CallManager: NSObject, ObservableObject {
         config.iceServers = [RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"])]
         config.sdpSemantics = .unifiedPlan
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { return }
+        guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: self) else { return false }
         peerConnection = pc
 
         let audioSource = factory.audioSource(with: constraints)
@@ -253,22 +271,25 @@ final class CallManager: NSObject, ObservableObject {
             }
         }
 
-        // 手动音频：不打开 useManualAudio/isAudioEnabled，WebRTC 的音频单元
-        // 可能不启动，表现为接通了但听不到也说不了。
-        // category/mode/options 必须一次设置，分开 setMode 会把配置冲掉/报错被吞。
+        // 音频配置：用 RTCAudioSessionConfiguration 一次性交给 WebRTC 管理。
+        // 之前 useManualAudio=true 后手动 setActive/isAudioEnabled，
+        // 真机点通话就闪退（语音视频都一样，呼叫界面一闪而过）；
+        // manual audio 需要配合 CallKit 的 didActivate 回调，
+        // 没接 CallKit 时不要手动启停音频单元。
         let audioSession = RTCAudioSession.sharedInstance()
-        audioSession.useManualAudio = true
+        audioSession.useManualAudio = false
+        let audioConfig = RTCAudioSessionConfiguration.webRTC()
+        audioConfig.category = AVAudioSession.Category.playAndRecord.rawValue
+        audioConfig.mode = AVAudioSession.Mode.voiceChat.rawValue
+        audioConfig.categoryOptions = [.defaultToSpeaker, .allowBluetooth]
         audioSession.lockForConfiguration()
         do {
-            try audioSession.setCategory(.playAndRecord, mode: .voiceChat,
-                                         options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-            try audioSession.setActive(true)
-            try audioSession.overrideOutputAudioPort(.speaker)
+            try audioSession.setConfiguration(audioConfig, active: true)
         } catch {
             statusText = "音频启动失败：\(error.localizedDescription)"
         }
-        audioSession.isAudioEnabled = true
         audioSession.unlockForConfiguration()
+        return true
     }
 
     private func requestPermissions(video: Bool) async {
@@ -341,10 +362,13 @@ extension CallManager: RTCPeerConnectionDelegate {
             case .connected, .completed:
                 manager.state = .inCall
                 manager.statusText = "通话中"
-            case .disconnected, .failed, .closed:
+            case .disconnected:
+                // 瞬断常见，先不挂断，等它自己恢复或变 failed
+                if manager.state == .inCall { manager.statusText = "连接不稳定…" }
+            case .failed, .closed:
                 if manager.state == .inCall || manager.state == .connecting {
-                    manager.statusText = "连接断开"
-                    manager.endCall(sendSignal: false)
+                    // 保留界面显示原因，别瞬间消失像闪退
+                    manager.statusText = "连接失败，点红色按钮挂断"
                 }
             default:
                 break

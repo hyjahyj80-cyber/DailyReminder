@@ -86,7 +86,7 @@ struct SocialRootView: View {
         }
         .fullScreenCover(isPresented: Binding(
             get: { call.state != .idle },
-            set: { if !$0 { call.endCall(sendSignal: true) } }
+            set: { if !$0, call.state != .idle { call.endCall(sendSignal: true) } }
         )) {
             CallView()
         }
