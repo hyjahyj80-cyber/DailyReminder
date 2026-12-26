@@ -99,6 +99,40 @@ struct ContentView: View {
         }
     }
 
+    /// 播报结尾随机祝福语
+    private static let dailyBlessings: [String] = [
+        "祝你今天顺顺利利，心想事成。",
+        "吃好喝好，没烦恼。",
+        "今天也要开开心心的。",
+        "祝你出门遇贵人，办事一路绿灯。",
+        "身体倍儿棒，吃嘛嘛香。",
+        "祝你今天钱包鼓鼓，好运连连。",
+        "烦心事靠边站，好心情陪你一整天。",
+        "祝你笑口常开，好事自然来。",
+        "今天干啥都顺手，干啥都成功。",
+        "祝你吃嘛嘛香，睡得倍儿甜。",
+        "愿你今天平安喜乐，万事胜意。",
+        "祝你工作不累，生活有味。",
+        "好运气今天就粘着你了。",
+        "祝你人缘爆棚，走到哪都有人夸。",
+        "今天适合发财，也适合开心。",
+        "祝你烦恼清零，快乐翻倍。",
+        "愿你所求皆如愿，所行皆坦途。",
+        "祝你今天精神抖擞，干劲十足。",
+        "吃饱喝足，啥事都好说。",
+        "祝你家人健康，日子红火。",
+        "今天的小目标，统统拿下。",
+        "祝你出门捡钱，回家有饭。",
+        "愿你心宽体胖，福气满满。",
+        "祝你今天被好运追着跑。",
+        "少生气，多吃饭，日子越过越甜。",
+        "祝你事业顺，生活美，天天有惊喜。",
+        "今天也要对自己好一点。",
+        "祝你逢山开路，遇水架桥，啥难事都不是事。",
+        "愿你眼里有光，心里有爱，兜里有钱。",
+        "祝你今天过的比昨天还滋润。",
+    ]
+
     private func speakWeather() {
         guard let weather = model.weather else { return }
         let now = Date()
@@ -117,6 +151,9 @@ struct ContentView: View {
             text += PrecipitationSummary.text(
                 for: PrecipitationSummary.hours(in: weather, for: today)) + "。"
             text += "穿衣提醒：" + ClothingAdvice.text(for: today)
+        }
+        if let blessing = Self.dailyBlessings.randomElement() {
+            text += blessing
         }
         if playRecordingFirst, RecordingStore.exists {
             announcer.playRecordingThenSpeak(
