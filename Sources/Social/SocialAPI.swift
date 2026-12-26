@@ -73,6 +73,7 @@ enum SocialError: LocalizedError {
 final class SocialSession: ObservableObject {
     static let shared = SocialSession()
     @Published var token: String?
+    var refreshToken: String?
     @Published var userId: String?
     @Published var phone: String = ""
     @Published var nickname: String = ""
@@ -81,13 +82,18 @@ final class SocialSession: ObservableObject {
 
     init() {
         token = defaults.string(forKey: "social.token")
+        refreshToken = defaults.string(forKey: "social.refreshToken")
         userId = defaults.string(forKey: "social.userId")
         phone = defaults.string(forKey: "social.phone") ?? ""
         nickname = defaults.string(forKey: "social.nickname") ?? ""
     }
 
-    func save(token: String, userId: String, phone: String, nickname: String) {
+    func save(token: String, userId: String, phone: String, nickname: String, refreshToken: String? = nil) {
         self.token = token; self.userId = userId; self.phone = phone; self.nickname = nickname
+        if let refreshToken {
+            self.refreshToken = refreshToken
+            defaults.set(refreshToken, forKey: "social.refreshToken")
+        }
         defaults.set(token, forKey: "social.token")
         defaults.set(userId, forKey: "social.userId")
         defaults.set(phone, forKey: "social.phone")
@@ -95,18 +101,64 @@ final class SocialSession: ObservableObject {
     }
 
     func logout() {
-        token = nil; userId = nil
+        token = nil; refreshToken = nil; userId = nil
         defaults.removeObject(forKey: "social.token")
+        defaults.removeObject(forKey: "social.refreshToken")
         defaults.removeObject(forKey: "social.userId")
+    }
+}
+
+/// 串行化 token 刷新：多个请求同时撞上过期时只刷新一次，其余等同一个结果。
+private actor TokenRefresher {
+    static let shared = TokenRefresher()
+    private var inFlight: Task<Bool, Never>?
+
+    func refresh() async -> Bool {
+        if let inFlight { return await inFlight.value }
+        let task = Task { await SocialAPI.performTokenRefresh() }
+        inFlight = task
+        let result = await task.value
+        inFlight = nil
+        return result
     }
 }
 
 enum SocialAPI {
     static func email(for phone: String) -> String { "\(phone)@huanghuang.app" }
 
+    /// 用 refresh_token 换新的 access_token（Supabase 刷新时会轮换 refresh_token，一并保存）。
+    /// 直接走 URLSession，不经过 request()，避免递归重试。
+    fileprivate static func performTokenRefresh() async -> Bool {
+        guard let refreshToken = await SocialSession.shared.refreshToken,
+              let url = URL(string: SupabaseConfig.baseURL + "/auth/v1/token?grant_type=refresh_token")
+        else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(SupabaseConfig.publishableKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(SupabaseConfig.publishableKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonBody(["refresh_token": refreshToken])
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let auth = try? JSONDecoder().decode(AuthResponse.self, from: data),
+              let newToken = auth.access_token
+        else { return false }
+        let session = SocialSession.shared
+        let oldUserId = await session.userId
+        let oldPhone = await session.phone
+        let oldNickname = await session.nickname
+        await session.save(token: newToken,
+                           userId: auth.user?.id ?? oldUserId ?? "",
+                           phone: oldPhone,
+                           nickname: oldNickname,
+                           refreshToken: auth.refresh_token)
+        return true
+    }
+
     private static func request(path: String, method: String = "GET", body: Data? = nil,
                                 contentType: String = "application/json",
-                                authorized: Bool = true) async throws -> Data {
+                                authorized: Bool = true,
+                                allowRefreshRetry: Bool = true) async throws -> Data {
         guard let url = URL(string: SupabaseConfig.baseURL + path) else {
             throw SocialError.message("地址错误")
         }
@@ -124,6 +176,16 @@ enum SocialAPI {
         let (data, response) = try await URLSession.shared.data(for: req)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code >= 400 {
+            // access_token 约 1 小时过期，过期后请求变匿名：401，或 RLS 拦截的 403。
+            // 先用 refresh_token 刷新一次并重试原请求；只重试一次，不无限循环。
+            if authorized, allowRefreshRetry, code == 401 || code == 403 {
+                if await TokenRefresher.shared.refresh() {
+                    return try await request(path: path, method: method, body: body,
+                                             contentType: contentType, authorized: authorized,
+                                             allowRefreshRetry: false)
+                }
+                throw SocialError.message("登录过期，请重新登录")
+            }
             let text = String(data: data, encoding: .utf8) ?? ""
             throw SocialError.message(friendlyError(text, code: code))
         }
@@ -151,7 +213,8 @@ enum SocialAPI {
         guard let token = auth.access_token, let uid = auth.user?.id else {
             throw SocialError.message("注册成功但没拿到登录状态，请直接登录")
         }
-        await SocialSession.shared.save(token: token, userId: uid, phone: phone, nickname: nickname)
+        await SocialSession.shared.save(token: token, userId: uid, phone: phone, nickname: nickname,
+                                        refreshToken: auth.refresh_token)
         _ = try await request(path: "/rest/v1/profiles", method: "POST",
                               body: jsonBody(["id": uid, "phone": phone, "nickname": nickname]))
     }
@@ -163,7 +226,8 @@ enum SocialAPI {
         guard let token = auth.access_token, let uid = auth.user?.id else {
             throw SocialError.message("登录失败")
         }
-        await SocialSession.shared.save(token: token, userId: uid, phone: phone, nickname: "")
+        await SocialSession.shared.save(token: token, userId: uid, phone: phone, nickname: "",
+                                        refreshToken: auth.refresh_token)
         if let me = try? await profile(id: uid) {
             await SocialSession.shared.save(token: token, userId: uid, phone: me.phone, nickname: me.nickname)
         } else {
