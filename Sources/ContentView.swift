@@ -125,7 +125,7 @@ struct ContentView: View {
 
     private var header: some View {
         HStack {
-            Text("黄黄每日天气提醒")
+            Text(speechName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "天气" : speechName)
                 .font(.headline)
                 .foregroundStyle(.white.opacity(0.85))
             Spacer()
