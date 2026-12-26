@@ -9,6 +9,7 @@ struct ContentView: View {
     @StateObject private var announcer = SpeechAnnouncer()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("speech.autoSpeak") private var autoSpeak = true
+    @AppStorage("speech.name") private var speechName = "黄黄每日天气提醒"
     @AppStorage("speech.voiceIdentifier") private var voiceIdentifier = ""
     @AppStorage("speech.rate") private var speechRate = 0.48
     @AppStorage("recording.playFirst") private var playRecordingFirst = false
@@ -105,7 +106,9 @@ struct ContentView: View {
     private func speakWeather() {
         guard let weather = model.weather else { return }
         let now = Date()
-        var text = "黄黄每日天气提醒。今天是\(WeatherDates.dateOnly(now))，\(WeatherDates.weekday(now))。"
+        let name = speechName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = (name.isEmpty ? "" : "\(name)。")
+            + "今天是\(WeatherDates.dateOnly(now))，\(WeatherDates.weekday(now))。"
         text += "\(weather.placeName)现在\(WeatherCondition.description(weather.weatherCode))，气温\(WeatherText.spokenTemperature(weather.temperature))。"
         if let today = weather.days.first(where: {
             WeatherDates.calendar.isDate($0.date, inSameDayAs: now)

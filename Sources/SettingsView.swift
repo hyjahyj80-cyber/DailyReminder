@@ -75,6 +75,7 @@ struct SettingsView: View {
     @StateObject private var recorder = VoiceRecorder()
     @Environment(\.openURL) private var openURL
     @AppStorage("speech.autoSpeak") private var autoSpeak = true
+    @AppStorage("speech.name") private var speechName = "黄黄每日天气提醒"
     @AppStorage("speech.voiceIdentifier") private var voiceIdentifier = ""
     @AppStorage("speech.rate") private var speechRate = 0.48
     @AppStorage("recording.useForNotification") private var useRecordingForNotification = false
@@ -195,6 +196,13 @@ struct SettingsView: View {
             }
             .tint(.cyan)
 
+            HStack {
+                Label("播报名字", systemImage: "textformat")
+                TextField("留空不念名字", text: $speechName)
+                    .multilineTextAlignment(.trailing)
+                    .submitLabel(.done)
+            }
+
             voiceSettings
             recordingSettings
 
@@ -242,7 +250,8 @@ struct SettingsView: View {
             }
 
             Button {
-                announcer.speak("你好，我是黄黄每日天气提醒，今天天气不错。",
+                let name = speechName.trimmingCharacters(in: .whitespacesAndNewlines)
+                announcer.speak(name.isEmpty ? "你好，今天天气不错。" : "你好，我是\(name)，今天天气不错。",
                                 voiceIdentifier: voiceIdentifier, rate: Float(speechRate))
             } label: {
                 Label("试听声音", systemImage: "play.circle")
