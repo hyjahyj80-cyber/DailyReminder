@@ -47,13 +47,21 @@ struct DailyReminderApp: App {
                     await updateChecker.check()
                 }
                 .onChange(of: scenePhase) { phase in
-                    MessageNotifier.shared.isAppActive = phase == .active
-                    if phase == .active {
-                        // 回到前台按当前位置刷新天气，并重排未来 7 天提醒
+                    switch phase {
+                    case .active:
+                        // 回前台：结束后台宽限并立刻轮询消息/来电，
+                        // 再按当前位置刷新天气、重排未来 7 天提醒
+                        MessageNotifier.shared.enteredForeground()
                         Task {
                             await model.refresh()
                             await HolidayNotifier.refresh()
                         }
+                    case .background:
+                        // 切后台：申请约 30 秒宽限继续轮询消息/来电弹通知
+                        MessageNotifier.shared.enteredBackground()
+                    default:
+                        // .inactive（下拉通知栏/来电界面等）：只更新前台标记
+                        MessageNotifier.shared.isAppActive = false
                     }
                 }
         }

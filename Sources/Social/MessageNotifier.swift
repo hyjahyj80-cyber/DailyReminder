@@ -9,8 +9,10 @@ import AudioToolbox
 /// 去重靠两层：持久化的已提醒消息 ID 集合 + created_at 水位。
 /// 首次（该账号第一次）只记录水位，不提醒旧消息；
 /// 之后启动只提醒水位之后的新消息（包括关着 App 期间收到的，打开时提醒）。
-/// 注意：自签 App 没有远程推送，App 被杀掉/后台太久轮询会停，
-/// 提醒只在 App 运行中（或刚切后台）有效。
+/// 注意：自签 App 没有远程推送。切后台时用 beginBackgroundTask
+/// 向系统争取约 30 秒宽限（系统给多少算多少，不保证），宽限内
+/// 继续轮询消息/来电并弹通知；宽限结束或 App 被杀掉后轮询停，
+/// 再有消息/来电只能等下次打开 App。不用后台音频保活。
 @MainActor
 final class MessageNotifier {
     static let shared = MessageNotifier()
@@ -22,6 +24,10 @@ final class MessageNotifier {
 
     private var pollTask: Task<Void, Never>?
     private var isPolling = false
+    /// 切后台时向系统申请的宽限任务；.invalid 表示没在宽限期。
+    /// nonisolated(unsafe)：过期回调里要同步结束任务，不能等跳回主 actor；
+    /// 实际读写都在主线程（scenePhase 变化和过期回调都在主线程）。
+    nonisolated(unsafe) private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private let defaults = UserDefaults.standard
 
     private let seenKey = "social.notify.seenIds"
@@ -39,9 +45,54 @@ final class MessageNotifier {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollOnce()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                // 后台宽限期只有约 30 秒，轮询密一点（3 秒），
+                // 前台 5 秒够用、省电。宽限结束 App 被挂起，
+                // 这个循环自然停住，回前台自动接着跑。
+                let interval: UInt64 = (self?.isAppActive == false) ? 3_000_000_000 : 5_000_000_000
+                try? await Task.sleep(nanoseconds: interval)
             }
         }
+    }
+
+    /// 立即轮询一轮（回前台/切后台时调用，不等下一个 5 秒周期）。
+    /// 若正有一轮在跑，等它结束再补一轮，保证这次一定查到最新。
+    func pollNow() {
+        start()
+        Task { [weak self] in
+            var waited = 0
+            while let self, self.isPolling, waited < 50 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                waited += 1
+            }
+            await self?.pollOnce()
+        }
+    }
+
+    /// 切到后台：申请约 30 秒宽限，宽限内继续轮询消息/来电弹通知。
+    func enteredBackground() {
+        isAppActive = false
+        start()
+        guard backgroundTaskId == .invalid else { pollNow(); return }
+        backgroundTaskId = UIApplication.shared.beginBackgroundTask(
+            withName: "social-message-polling"
+        ) { [weak self] in
+            // 宽限到期必须立刻同步结束任务，否则系统会杀掉 App。
+            self?.endBackgroundGrace()
+        }
+        pollNow()
+    }
+
+    /// 回到前台：结束后台宽限，立刻轮询一轮补上后台期间的消息/来电。
+    func enteredForeground() {
+        isAppActive = true
+        endBackgroundGrace()
+        pollNow()
+    }
+
+    private nonisolated func endBackgroundGrace() {
+        guard backgroundTaskId != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskId)
+        backgroundTaskId = .invalid
     }
 
     /// 复用每日提醒的通知权限；还没问过就请求一次。
@@ -58,6 +109,11 @@ final class MessageNotifier {
               let me = SocialSession.shared.userId, !me.isEmpty else { return }
         isPolling = true
         defer { isPolling = false }
+
+        // 来电也一起查：后台宽限期内靠这里发现来电并弹通知+铃声，
+        // 不依赖社交页那个 3 秒轮询（切后台后它可能已被挂起）。
+        // handledRingIds 去重，和社交页重复调用不会重复响。
+        await CallManager.shared.pollIncoming()
 
         // 换账号登录：清掉旧水位/已提醒记录，重新建基线，避免串号提醒
         if defaults.string(forKey: baselineUserKey) != me {
